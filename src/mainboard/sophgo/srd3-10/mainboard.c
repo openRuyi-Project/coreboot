@@ -7,6 +7,7 @@
 #include <device/mmio.h>
 #include <mcall.h>
 #include <soc/addressmap.h>
+#include <soc/pcie.h>
 
 /* FSBL stores the management controller board type minus 0xb0. */
 #define SRD3_10_BOARD_ID 0x02
@@ -31,6 +32,18 @@ static void load_board_fdt(void *unused)
 		OTHER_HLS(i)->fdt = fdt;
 }
 BOOT_STATE_INIT_ENTRY(BS_WRITE_TABLES, BS_ON_EXIT, load_board_fdt, NULL);
+
+static void init_pcie_slots(void *unused)
+{
+	static const struct sg2044_pcie_slot slots[] = {
+		/* C2C, wrapper, PERST# GPIO, physical slot */
+		{ 0, 0, 6, 2 }, { 0, 1, 2, 1 }, { 1, 0, 20, 3 },
+		{ 1, 1, 22, 4 }, { 2, 0, 7, 5 },
+	};
+
+	sg2044_pcie_init_x8(slots, ARRAY_SIZE(slots));
+}
+BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, init_pcie_slots, NULL);
 
 static void mainboard_init(void *unused)
 {

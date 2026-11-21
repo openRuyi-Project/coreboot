@@ -3,6 +3,7 @@
 #include <cbmem.h>
 #include <commonlib/device_tree.h>
 #include <device/device.h>
+#include <endian.h>
 #include <soc/addressmap.h>
 #include <soc/memory.h>
 
@@ -21,6 +22,25 @@ static int fixup_memory(struct device_tree_fixup *fixup, struct device_tree *tre
 	if (!memory || cbmem_get_region(&cbmem, &bytes))
 		return -1;
 	dt_add_reg_prop(memory, &start, &size, 1, 2, 2);
+
+	/*
+	 * Linux resets the inbound iATUs during probe and rebuilds them from
+	 * dma-ranges. Describe the CPU-mode identity mapping at its detected size.
+	 * dt_add_bin_prop retains its data pointer until the tree is flattened.
+	 */
+	static uint32_t dma_range[7];
+	struct device_tree_node *soc = dt_find_node_by_path(tree, "/soc", NULL, NULL, 0);
+	struct device_tree_node *port = NULL;
+
+	if (!soc)
+		return -1;
+	dma_range[0] = htobe32(0x03000000); /* PCI 64-bit memory */
+	dma_range[1] = dma_range[3] = htobe32(start >> 32);
+	dma_range[2] = dma_range[4] = htobe32((uint32_t)start);
+	dma_range[5] = htobe32(size >> 32);
+	dma_range[6] = htobe32((uint32_t)size);
+	while ((port = dt_find_next_compat_child(soc, port, "sophgo,sg2044-pcie")))
+		dt_add_bin_prop(port, "dma-ranges", dma_range, sizeof(dma_range));
 	return dt_add_reserved_memory_region(tree, "coreboot", NULL, (uintptr_t)cbmem,
 					     bytes, true) ? 0 : -1;
 }
