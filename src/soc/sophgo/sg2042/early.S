@@ -20,6 +20,10 @@ cache_as_ram:
 	li	t0, 0x70013
 	csrw	CSR_MCOR, t0
 
+	/* Enable snooping on this hart before enabling its data cache. */
+	li	t0, 1
+	csrw	CSR_MSMPR, t0
+
 	/* disable l0btb to workround auipc bug */
 	li	t0, 0x1ff
 	csrw	CSR_MHCR, t0
@@ -45,9 +49,6 @@ cache_as_ram:
 	/* disable dvm */
 	li	t0, 0x20
 	csrw	CSR_MHINT4, t0
-
-	li	t0, 1
-	csrw	CSR_MSMPR, t0
 
 	fence.i
 	fence	iorw, iorw
