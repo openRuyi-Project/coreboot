@@ -135,7 +135,7 @@ static enum cb_err validate_fv_header(const struct region_device *rdev,
 	if ((fw_vol_hdr->Revision != EFI_FVH_REVISION)
 	    || (fw_vol_hdr->Signature != EFI_FVH_SIGNATURE)
 	    || (fw_vol_hdr->FvLength > region_device_sz(rdev))
-	    || (fw_vol_hdr->HeaderLength > region_device_sz(rdev))
+	    || (fw_vol_hdr->HeaderLength > fw_vol_hdr->FvLength)
 	    || (fw_vol_hdr->HeaderLength & 1)) {
 		printk(BIOS_WARNING, PREFIX "No Firmware Volume header present\n");
 		return CB_EFI_FVH_INVALID;
@@ -170,7 +170,10 @@ validate_variable_store_header(const EFI_FIRMWARE_VOLUME_HEADER  *fv_hdr,
 			       bool *auth_format)
 {
 	VARIABLE_STORE_HEADER hdr;
-	size_t length;
+	size_t length = fv_hdr->FvLength - fv_hdr->HeaderLength;
+
+	if (length < sizeof(hdr))
+		return CB_EFI_VS_CORRUPTED_INVALID;
 
 	if (rdev_readat(rdev, &hdr, fv_hdr->HeaderLength, sizeof(hdr)) != sizeof(hdr))
 		return CB_EFI_ACCESS_ERROR;
@@ -184,8 +187,7 @@ validate_variable_store_header(const EFI_FIRMWARE_VOLUME_HEADER  *fv_hdr,
 
 	*auth_format = compare_guid(&hdr.Signature, &EfiAuthenticatedVariableGuid);
 
-	length = region_device_sz(rdev) - fv_hdr->HeaderLength;
-	if (hdr.Size > length) {
+	if (hdr.Size < sizeof(hdr) || hdr.Size > length) {
 		printk(BIOS_WARNING, PREFIX "Variable Store Length does not match\n");
 		return CB_EFI_VS_CORRUPTED_INVALID;
 	}
@@ -196,7 +198,7 @@ validate_variable_store_header(const EFI_FIRMWARE_VOLUME_HEADER  *fv_hdr,
 	if (hdr.State != VARIABLE_STORE_HEALTHY)
 		return CB_EFI_VS_CORRUPTED_INVALID;
 
-	if (rdev_chain(rdev, rdev, fv_hdr->HeaderLength + sizeof(hdr), hdr.Size)) {
+	if (rdev_chain(rdev, rdev, fv_hdr->HeaderLength, hdr.Size)) {
 		printk(BIOS_WARNING, PREFIX "rdev_chain failed\n");
 		return CB_EFI_ACCESS_ERROR;
 	}
@@ -257,13 +259,6 @@ static enum cb_err find_current(struct region_device *rdev, VARIABLE_HEADER *hdr
 	return CB_SUCCESS;
 }
 
-static enum cb_err noop(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_size,
-			void *arg, bool *stop)
-{
-	/* Does nothing. */
-	return CB_SUCCESS;
-}
-
 static enum cb_err print_var(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_size,
 			     void *arg, bool *stop)
 {
@@ -297,17 +292,19 @@ static enum cb_err print_var(struct region_device *rdev, VARIABLE_HEADER *hdr, s
 	return CB_SUCCESS;
 }
 
-static enum cb_err walk_variables(struct region_device *rdev,
+static enum cb_err walk_variables(const struct region_device *store,
 				  bool auth_format,
 				  enum cb_err (*walker)(struct region_device *rdev,
 						   VARIABLE_HEADER *hdr,
 						   size_t hdr_size,
 						   void *arg,
 						   bool *stop),
-				  void *walker_arg)
+				  void *walker_arg, struct region_device *free_space)
 {
 	AUTHENTICATED_VARIABLE_HEADER auth_hdr;
-	size_t header_size, var_size, region_size;
+	const size_t store_size = region_device_sz(store);
+	size_t offset = sizeof(VARIABLE_STORE_HEADER);
+	size_t header_size;
 	VARIABLE_HEADER hdr;
 	bool stop;
 	enum cb_err ret;
@@ -317,10 +314,14 @@ static enum cb_err walk_variables(struct region_device *rdev,
 	else
 		header_size = sizeof(VARIABLE_HEADER);
 
-	do {
-		region_size = region_device_sz(rdev);
+	while (store_size - offset >= header_size) {
+		struct region_device record;
+		size_t remaining = store_size - offset;
+
+		if (rdev_chain(&record, store, offset, remaining))
+			return CB_EFI_ACCESS_ERROR;
 		if (auth_format) {
-			if (rdev_readat(rdev, &auth_hdr, 0, sizeof(auth_hdr))
+			if (rdev_readat(&record, &auth_hdr, 0, sizeof(auth_hdr))
 					!= sizeof(auth_hdr))
 				return CB_EFI_ACCESS_ERROR;
 			hdr.Reserved = auth_hdr.Reserved;
@@ -330,11 +331,16 @@ static enum cb_err walk_variables(struct region_device *rdev,
 			hdr.NameSize = auth_hdr.NameSize;
 			hdr.DataSize = auth_hdr.DataSize;
 			memcpy(&hdr.VendorGuid, &auth_hdr.VendorGuid, sizeof(hdr.VendorGuid));
-		} else if (rdev_readat(rdev, &hdr, 0, sizeof(hdr)) != sizeof(hdr)) {
+		} else if (rdev_readat(&record, &hdr, 0, sizeof(hdr)) != sizeof(hdr)) {
 			return CB_EFI_ACCESS_ERROR;
 		}
-		if (hdr.StartId != VARIABLE_DATA)
-			break;
+		if (hdr.StartId != VARIABLE_DATA) {
+			if (free_space) {
+				*free_space = record;
+				return CB_SUCCESS;
+			}
+			return CB_EFI_OPTION_NOT_FOUND;
+		}
 
 		if (hdr.State == UINT8_MAX ||
 		    hdr.DataSize == UINT32_MAX ||
@@ -349,28 +355,24 @@ static enum cb_err walk_variables(struct region_device *rdev,
 		printk(BIOS_SPEW, "\n");
 
 		/* Reject a malformed entry before handing it to the callback. */
-		if (header_size > region_size ||
-		    hdr.NameSize > region_size - header_size ||
-		    hdr.DataSize > region_size - header_size - hdr.NameSize)
+		if (hdr.NameSize > remaining - header_size ||
+		    hdr.DataSize > remaining - header_size - hdr.NameSize)
 			return CB_EFI_ACCESS_ERROR;
 
-		stop = false;
+		if (walker) {
+			stop = false;
+			ret = walker(&record, &hdr, header_size, walker_arg, &stop);
+			if (ret != CB_SUCCESS || stop)
+				return ret;
+		}
 
-		ret = walker(rdev, &hdr, header_size, walker_arg, &stop);
+		size_t var_size = header_size + hdr.NameSize + hdr.DataSize;
+		if (remaining - var_size < header_size)
+			break;
+		offset += ALIGN_UP(var_size, HEADER_ALIGNMENT);
+	}
 
-		if (ret != CB_SUCCESS || stop)
-			return ret;
-
-		var_size = header_size + hdr.NameSize + hdr.DataSize;
-		if (region_size < HEADER_ALIGNMENT - 1 ||
-		    var_size > region_size - (HEADER_ALIGNMENT - 1))
-			return CB_EFI_ACCESS_ERROR;
-		var_size = ALIGN_UP(var_size, HEADER_ALIGNMENT);
-		if (var_size > region_size)
-			return CB_EFI_ACCESS_ERROR;
-	} while (!rdev_chain(rdev, rdev, var_size, region_size - var_size));
-
-	return CB_EFI_OPTION_NOT_FOUND;
+	return free_space ? CB_EFI_STORE_FULL : CB_EFI_OPTION_NOT_FOUND;
 }
 
 static enum cb_err efi_fv_init(struct region_device *rdev, bool *auth_format)
@@ -401,7 +403,7 @@ enum cb_err efi_fv_print_options(const struct region_device *rdev)
 	if (ret != CB_SUCCESS)
 		return ret;
 
-	return walk_variables(&store_rdev, auth_format, print_var, NULL);
+	return walk_variables(&store_rdev, auth_format, print_var, NULL, NULL);
 }
 
 /*
@@ -426,7 +428,7 @@ enum cb_err efi_fv_get_option(const struct region_device *rdev,
 	if (ret != CB_SUCCESS)
 		return ret;
 
-	ret = walk_variables(&store_rdev, auth_format, find_current, &args);
+	ret = walk_variables(&store_rdev, auth_format, find_current, &args, NULL);
 	if ((ret != CB_SUCCESS && ret != CB_EFI_OPTION_NOT_FOUND) || !args.found)
 		return ret;
 
@@ -440,17 +442,10 @@ enum cb_err efi_fv_get_option(const struct region_device *rdev,
 }
 
 static enum cb_err write_auth_hdr(struct region_device *rdev, const EFI_GUID *guid,
-				  const char *name, void *data, size_t size)
+				  const char *name, void *data, size_t size, size_t name_size)
 {
 	AUTHENTICATED_VARIABLE_HEADER auth_hdr;
-	size_t name_size, var_size;
 	enum cb_err ret;
-
-	name_size = (strlen(name) + 1) * sizeof(CHAR16);
-	var_size = name_size + size + sizeof(auth_hdr);
-
-	if (var_size > region_device_sz(rdev))
-		return CB_EFI_STORE_FULL;
 
 	/* Sanity check. flash must be blank */
 	if (rdev_readat(rdev, &auth_hdr, 0, sizeof(auth_hdr)) != sizeof(auth_hdr))
@@ -505,16 +500,10 @@ static enum cb_err write_auth_hdr(struct region_device *rdev, const EFI_GUID *gu
 static enum cb_err write_hdr(struct region_device *rdev, const EFI_GUID *guid,
 			     const char *name,
 			     void *data,
-			     size_t size)
+			     size_t size, size_t name_size)
 {
 	VARIABLE_HEADER hdr;
-	size_t name_size, var_size;
 	enum cb_err ret;
-
-	name_size = (strlen(name) + 1) * sizeof(CHAR16);
-	var_size = name_size + size + sizeof(hdr);
-	if (var_size > region_device_sz(rdev))
-		return CB_EFI_STORE_FULL;
 
 	/* Sanity check. flash must be blank */
 	if (rdev_readat(rdev, &hdr, 0, sizeof(hdr)) != sizeof(hdr))
@@ -579,6 +568,7 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 			      uint32_t size)
 {
 	struct region_device store_rdev = *rdev;
+	struct region_device free_space;
 	struct efi_find_args args = { .guid = guid, .name = name };
 	VARIABLE_HEADER hdr;
 	bool auth_format;
@@ -589,15 +579,25 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 		return ret;
 
 	/* Select the same current record as efi_fv_get_option(). */
-	ret = walk_variables(&store_rdev, auth_format, find_current, &args);
+	ret = walk_variables(&store_rdev, auth_format, find_current, &args, NULL);
 	if (ret != CB_SUCCESS && ret != CB_EFI_OPTION_NOT_FOUND)
 		return ret;
 
-	if (args.found) {
-		if (region_device_sz(&args.data) == size &&
-		    !rdev_memcmp(&args.data, 0, data, size))
-			return CB_SUCCESS;
+	if (args.found && region_device_sz(&args.data) == size &&
+	    !rdev_memcmp(&args.data, 0, data, size))
+		return CB_SUCCESS;
 
+	ret = walk_variables(&store_rdev, auth_format, NULL, NULL, &free_space);
+	if (ret != CB_SUCCESS)
+		return ret;
+
+	size_t header_size = auth_format ? sizeof(AUTHENTICATED_VARIABLE_HEADER) : sizeof(hdr);
+	size_t capacity = region_device_sz(&free_space) - header_size;
+	size_t name_len = strlen(name);
+	if (size > capacity || name_len >= (capacity - size) / sizeof(CHAR16))
+		return CB_EFI_STORE_FULL;
+
+	if (args.found) {
 		/* Retire a superseded transition before replacing the current record. */
 		if (args.have_transition &&
 		    region_device_offset(&args.record) != region_device_offset(&args.transition)) {
@@ -612,11 +612,6 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 			return CB_EFI_ACCESS_ERROR;
 	}
 
-	/* Walk to end of variable store */
-	ret = walk_variables(&store_rdev, auth_format, noop, NULL);
-	if (ret != CB_EFI_OPTION_NOT_FOUND)
-		return ret;
-
 	/* Now append new variable:
 	 * 1. Write the header without State field.
 	 * 2. Write the State field and set it to HEADER_VALID.
@@ -624,10 +619,11 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 	 * 4. Write the State field and set it to VAR_ADDED
 	 */
 
+	size_t name_size = (name_len + 1) * sizeof(CHAR16);
 	if (auth_format)
-		ret = write_auth_hdr(&store_rdev, guid, name, data, size);
+		ret = write_auth_hdr(&free_space, guid, name, data, size, name_size);
 	else
-		ret = write_hdr(&store_rdev, guid, name, data, size);
+		ret = write_hdr(&free_space, guid, name, data, size, name_size);
 	if (ret != CB_SUCCESS)
 		return ret;
 
