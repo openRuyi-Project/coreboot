@@ -3,6 +3,9 @@
 ifeq ($(CONFIG_DRIVERS_EFI_VARIABLE_STORE),y)
 # VariableFormat.h lives in MdeModulePkg, which uefi_2.4 binding omits.
 CPPFLAGS_common += -I$(src)/vendorcode/intel/edk2/UDK2017/MdeModulePkg/Include
+ifeq ($(CONFIG_ARCH_RISCV_RV64),y)
+CPPFLAGS_riscv += -I$(src)/vendorcode/intel/edk2/edk2-stable$(CONFIG_UDK_VERSION)/MdePkg/Include/RiscV64
+endif
 endif
 
 bootblock-$(CONFIG_DRIVERS_EFI_VARIABLE_STORE)	+= efivars.c
