@@ -210,8 +210,11 @@ validate_variable_store_header(const EFI_FIRMWARE_VOLUME_HEADER  *fv_hdr,
 struct efi_find_args {
 	const EFI_GUID *guid;
 	const char *name;
-	uint32_t *size;
-	void *data;
+	struct region_device data;
+	struct region_device record;
+	struct region_device transition;
+	bool found;
+	bool have_transition;
 };
 
 static bool match(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_size,
@@ -233,52 +236,24 @@ static bool match(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_s
 	return true;
 }
 
-static
-enum cb_err find_and_copy(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_size,
-			  void *arg, bool *stop)
+static enum cb_err find_current(struct region_device *rdev, VARIABLE_HEADER *hdr,
+				 size_t hdr_size, void *arg, bool *stop)
 {
-	struct efi_find_args *fa = (struct efi_find_args *)arg;
+	struct efi_find_args *fa = arg;
 
 	if (!match(rdev, hdr, hdr_size, fa->name, fa->guid))
 		return CB_SUCCESS;
 
-	*stop = true;
-	if (*(fa->size) < hdr->DataSize)
-		return CB_EFI_BUFFER_TOO_SMALL;
-
-	if (rdev_readat(rdev, fa->data, hdr_size + hdr->NameSize, hdr->DataSize) !=
-			hdr->DataSize)
+	if (rdev_chain(&fa->data, rdev, hdr_size + hdr->NameSize, hdr->DataSize))
 		return CB_EFI_ACCESS_ERROR;
-
-	*(fa->size) = hdr->DataSize;
-	return CB_SUCCESS;
-}
-
-struct efi_find_compare_args {
-	const EFI_GUID *guid;
-	const char *name;
-	uint32_t size;
-	void *data;
-	bool match;
-};
-
-static
-enum cb_err find_and_compare(struct region_device *rdev, VARIABLE_HEADER *hdr, size_t hdr_size,
-			     void *arg, bool *stop)
-{
-	struct efi_find_compare_args *fa = (struct efi_find_compare_args *)arg;
-
-	if (!match(rdev, hdr, hdr_size, fa->name, fa->guid))
-		return CB_SUCCESS;
-
-	*stop = true;
-	if (fa->size != hdr->DataSize) {
-		fa->match = false;
-		return CB_SUCCESS;
+	fa->record = *rdev;
+	fa->found = true;
+	if (hdr->State != VAR_ADDED) {
+		fa->transition = *rdev;
+		fa->have_transition = true;
 	}
-
-	fa->match = rdev_memcmp(rdev, hdr_size + hdr->NameSize, fa->data, hdr->DataSize) == 0;
-
+	/* A transition record is usable only if there is no committed replacement. */
+	*stop = hdr->State == VAR_ADDED;
 	return CB_SUCCESS;
 }
 
@@ -442,7 +417,7 @@ enum cb_err efi_fv_get_option(const struct region_device *rdev,
 			      void *dest,
 			      uint32_t *size)
 {
-	struct efi_find_args args;
+	struct efi_find_args args = { .guid = guid, .name = name };
 	bool auth_format;
 	enum cb_err ret;
 	struct region_device store_rdev = *rdev;
@@ -451,12 +426,17 @@ enum cb_err efi_fv_get_option(const struct region_device *rdev,
 	if (ret != CB_SUCCESS)
 		return ret;
 
-	args.guid = guid;
-	args.name = name;
-	args.size = size;
-	args.data = dest;
+	ret = walk_variables(&store_rdev, auth_format, find_current, &args);
+	if ((ret != CB_SUCCESS && ret != CB_EFI_OPTION_NOT_FOUND) || !args.found)
+		return ret;
 
-	return walk_variables(&store_rdev, auth_format, find_and_copy, &args);
+	size_t len = region_device_sz(&args.data);
+	if (*size < len)
+		return CB_EFI_BUFFER_TOO_SMALL;
+	if (rdev_readat(&args.data, dest, 0, len) != (ssize_t)len)
+		return CB_EFI_ACCESS_ERROR;
+	*size = len;
+	return CB_SUCCESS;
 }
 
 static enum cb_err write_auth_hdr(struct region_device *rdev, const EFI_GUID *guid,
@@ -598,10 +578,8 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 			      void *data,
 			      uint32_t size)
 {
-	struct region_device rdev_old;
 	struct region_device store_rdev = *rdev;
-	struct efi_find_compare_args args;
-	bool found_existing;
+	struct efi_find_args args = { .guid = guid, .name = name };
 	VARIABLE_HEADER hdr;
 	bool auth_format;
 	enum cb_err ret;
@@ -610,28 +588,27 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 	if (ret != CB_SUCCESS)
 		return ret;
 
-	/* Find existing variable */
-	args.guid = guid;
-	args.name = name;
-	args.size = size;
-	args.match = false;
-	args.data = data;
+	/* Select the same current record as efi_fv_get_option(). */
+	ret = walk_variables(&store_rdev, auth_format, find_current, &args);
+	if (ret != CB_SUCCESS && ret != CB_EFI_OPTION_NOT_FOUND)
+		return ret;
 
-	ret = walk_variables(&store_rdev, auth_format, find_and_compare, &args);
-	found_existing = ret == CB_SUCCESS;
-
-	if (found_existing) {
-		printk(BIOS_DEBUG, "found existing variable %s, match = %d\n", name, args.match);
-
-		if (args.match)
+	if (args.found) {
+		if (region_device_sz(&args.data) == size &&
+		    !rdev_memcmp(&args.data, 0, data, size))
 			return CB_SUCCESS;
 
-		rdev_old = store_rdev;
-
-		/* Mark as to be deleted */
+		/* Retire a superseded transition before replacing the current record. */
+		if (args.have_transition &&
+		    region_device_offset(&args.record) != region_device_offset(&args.transition)) {
+			hdr.State = VAR_DELETED;
+			if (rdev_writeat(&args.transition, &hdr.State,
+					 offsetof(VARIABLE_HEADER, State), 1) != 1)
+				return CB_EFI_ACCESS_ERROR;
+		}
 		hdr.State = VAR_IN_DELETED_TRANSITION;
-		if (rdev_writeat(&store_rdev, &hdr.State, offsetof(VARIABLE_HEADER, State),
-			sizeof(hdr.State)) != sizeof(hdr.State))
+		if (rdev_writeat(&args.record, &hdr.State, offsetof(VARIABLE_HEADER, State),
+				 sizeof(hdr.State)) != sizeof(hdr.State))
 			return CB_EFI_ACCESS_ERROR;
 	}
 
@@ -654,10 +631,10 @@ enum cb_err efi_fv_set_option(const struct region_device *rdev,
 	if (ret != CB_SUCCESS)
 		return ret;
 
-	if (found_existing) {
+	if (args.found) {
 		/* Mark old variable as deleted */
 		hdr.State = VAR_DELETED;
-		if (rdev_writeat(&rdev_old, &hdr.State, offsetof(VARIABLE_HEADER, State),
+		if (rdev_writeat(&args.record, &hdr.State, offsetof(VARIABLE_HEADER, State),
 			sizeof(hdr.State)) != sizeof(hdr.State))
 			return CB_EFI_ACCESS_ERROR;
 	}
