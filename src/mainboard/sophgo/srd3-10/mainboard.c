@@ -35,13 +35,13 @@ BOOT_STATE_INIT_ENTRY(BS_WRITE_TABLES, BS_ON_EXIT, load_board_fdt, NULL);
 
 static void init_pcie_slots(void *unused)
 {
-	static const struct sg2044_pcie_slot slots[] = {
-		/* C2C, wrapper, PERST# GPIO, physical slot */
-		{ 0, 0, 6, 2 }, { 0, 1, 2, 1 }, { 1, 0, 20, 3 },
-		{ 1, 1, 22, 4 }, { 2, 0, 7, 5 },
+	/* C2C, wrapper, PERST# GPIO, physical slot, first PHY, lanes */
+	static const struct sg2044_pcie_slot srd3_10[] = {
+		{ 0, 0, 6, 2, 0, 8 }, { 0, 1, 2, 1, 0, 8 }, { 1, 0, 20, 3, 0, 8 },
+		{ 1, 1, 22, 4, 0, 8 }, { 2, 0, 7, 5, 0, 8 },
 	};
 
-	sg2044_pcie_init_x8(slots, ARRAY_SIZE(slots));
+	sg2044_pcie_init(srd3_10, ARRAY_SIZE(srd3_10));
 }
 BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, init_pcie_slots, NULL);
 

@@ -18,6 +18,7 @@
 #define PERST_HOLD_MS	100
 
 struct port {
+	const struct sg2044_pcie_slot *config;
 	uintptr_t c2c;
 	uintptr_t dbi;
 	uintptr_t sii;
@@ -27,8 +28,6 @@ struct port {
 	uintptr_t wrapper;
 	uintptr_t msi;
 	unsigned int half_stride;
-	unsigned int wrapper_id;
-	unsigned int slot;
 	bool started;
 	bool link_up;
 };
@@ -52,28 +51,30 @@ static void describe_port(struct port *p, const struct sg2044_pcie_slot *slot)
 {
 	uintptr_t c2c = C2C_BASE + (uintptr_t)slot->c2c * C2C_STRIDE;
 	uintptr_t app = c2c + (slot->wrapper ? 0xc0000 : 0x780000);
+	uintptr_t dbi = c2c + (slot->wrapper ? 0 : 0x400000);
 
+	p->config = slot;
+	p->half_stride = slot->wrapper ? 0xec0000 : 0x400000;
+	app += slot->phy * p->half_stride;
 	p->c2c = c2c;
-	p->dbi = c2c + (slot->wrapper ? 0 : 0x400000);
+	p->dbi = dbi + slot->phy * (slot->wrapper ? 0xc00000 : 0x400000);
 	p->sii = app + 0x400;
 	p->ctrl = app + 0xc00;
 	p->phy = c2c + 0x781000 + 0x800000 * slot->wrapper;
 	p->top = c2c + 0x7d0000;
 	p->wrapper = c2c + 0xf82000 + 0x500 * slot->wrapper;
 	p->msi = p->wrapper + 0x400;
-	p->half_stride = slot->wrapper ? 0xec0000 : 0x400000;
-	p->wrapper_id = slot->wrapper;
-	p->slot = slot->slot;
 }
 
-/* An x8 wrapper uses the SRAM and reset controls of both PHY halves. */
-static void setup_phy(const struct port *p)
+/* The SerDes mode and both PHY resets belong to the wrapper. */
+static void setup_phy_wrapper(const struct port *p)
 {
+	uintptr_t ctrl0 = p->ctrl - p->config->phy * p->half_stride;
 	static const unsigned int eq_banks[] = {
 		0x974, 0x994, 0xa14, 0xa34, 0xa54, 0xa74, 0xa94,
 	};
 
-	update(p->phy, 7, 0);	/* x8 mode */
+	update(p->phy, 7, p->config->lanes == 4 ? 1 : 0);	/* x4+x4 or x8 */
 	update(p->phy + 0x90c, 0, BIT(23));
 	for (unsigned int i = 0; i < 2; i++) {
 		update(p->phy + 0x60 + i * 16, BIT(5) | BIT(6), 0);
@@ -83,13 +84,13 @@ static void setup_phy(const struct port *p)
 		for (unsigned int lane = 0; lane < 4; lane++)
 			wr(p->phy + eq_banks[i] + lane * 4, 0x20002);
 	for (unsigned int i = 0; i < 2; i++)
-		update(p->ctrl + i * p->half_stride + 0x50, BIT(1), 0);
+		update(ctrl0 + i * p->half_stride + 0x50, BIT(1), 0);
 	udelay(1);
 	for (unsigned int i = 0; i < 2; i++)
-		update(p->ctrl + i * p->half_stride + 0x50, 0, BIT(1));
+		update(ctrl0 + i * p->half_stride + 0x50, 0, BIT(1));
 	udelay(1);
 	for (unsigned int i = 0; i < 2; i++)
-		update(p->ctrl + i * p->half_stride + 0x50, 0, BIT(0));
+		update(ctrl0 + i * p->half_stride + 0x50, 0, BIT(0));
 }
 
 static void setup_axi_route(const struct port *p)
@@ -126,15 +127,19 @@ static void setup_equalization(uintptr_t dbi)
 static bool start_link(const struct port *p)
 {
 	uintptr_t dbi = p->dbi;
+	unsigned int first_phy = p->config->phy;
+	unsigned int end_phy = first_phy + p->config->lanes / 4;
+	uintptr_t radm_status = p->ctrl + (first_phy ? 0xe8 : 0xfc);
+	uint32_t radm_idle = first_phy ? BIT(21) : BIT(29);
 
-	for (unsigned int i = 0; i < 2; i++) {
+	for (unsigned int i = first_phy; i < end_phy; i++) {
 		if (!wait_us(100000, rd(p->phy + 0x60 + i * 16) & BIT(10)))
 			return false;
 	}
-	for (unsigned int i = 0; i < 2; i++)
+	for (unsigned int i = first_phy; i < end_phy; i++)
 		update(p->phy + 0x60 + i * 16, 0, BIT(9));
 	if (!wait_ms(1000, rd(p->sii + 0x5c) & BIT(8)) ||
-	    !wait_ms(1000, rd(p->ctrl + 0xfc) & BIT(29)))
+	    !wait_ms(1000, rd(radm_status) & radm_idle))
 		return false;
 
 	update(p->sii + 0x50, 0x1e00, 4 << 9);	/* Root complex */
@@ -142,7 +147,7 @@ static bool start_link(const struct port *p)
 	update(dbi + 0xa0, 0xf, 5);	/* Target Gen5 */
 	wr(dbi + 0x118, 0x3e0);
 	setup_equalization(dbi);
-	update(dbi + 0x8c0, 0x3f, 8);
+	update(dbi + 0x8c0, 0x3f, p->config->lanes);
 	update(dbi + 0x1c0, 0, BIT(0));
 
 	update(dbi + DBI_RO_WR_EN, 0, BIT(0));
@@ -152,10 +157,15 @@ static bool start_link(const struct port *p)
 		wr(dbi + DBI2_OFFSET + offsets[i], 0);
 	}
 	wr(dbi, 0x20441f1c);
+	if (p->config->lanes == 4) {
+		update(dbi + 0x710, 0x3f << 16, 7 << 16);	/* x4 link mode */
+		update(dbi + 0x80c, 0x1f << 8, 4 << 8);		/* Active lanes */
+		update(dbi + 0x7c, 0x3f << 4, 4 << 4);		/* Max link width */
+	}
 	if (p->c2c == C2C_BASE)
 		update(dbi + 0x330, BIT(31), 0);
-	update(dbi + 0x70, 0, BIT(24));	/* Slot implemented */
-	wr(dbi + 0x84, p->slot << 19);
+	update(dbi + 0x70, BIT(24), p->config->slot ? BIT(24) : 0);
+	wr(dbi + 0x84, p->config->slot << 19);
 	update(dbi + DBI_RO_WR_EN, BIT(0), 0);
 	update(p->sii + 0x58, 0, BIT(0));	/* Start LTSSM */
 	return true;
@@ -163,7 +173,7 @@ static bool start_link(const struct port *p)
 
 static void finish_link(const struct port *p)
 {
-	update(p->top + 0x54, 0, BIT(2 + p->wrapper_id));
+	update(p->top + 0x54, 0, BIT(2 + p->config->wrapper + 2 * p->config->phy));
 	update(p->ctrl + 0xa0, 0, 0x1e);
 	update(p->top + 0x60, 0x1e, 0);
 	update(p->dbi + DBI_RO_WR_EN, 0, BIT(0));
@@ -182,11 +192,12 @@ static void finish_link(const struct port *p)
 	update(p->wrapper + 0x24, 0xfU << 28, 9U << 28);
 }
 
-void sg2044_pcie_init_x8(const struct sg2044_pcie_slot *slots, size_t count)
+void sg2044_pcie_init(const struct sg2044_pcie_slot *slots, size_t count)
 {
-	struct port ports[5] = {};
+	/* Two C2Cs with four root ports each, plus two root ports on the CXP. */
+	struct port ports[10] = {};
 	struct stopwatch sw;
-	uint32_t perst = 0, c2cs = 0;
+	uint32_t perst = 0, c2cs = 0, wrappers = 0;
 	unsigned int pending = 0;
 
 	if (!count || count > ARRAY_SIZE(ports))
@@ -194,8 +205,13 @@ void sg2044_pcie_init_x8(const struct sg2044_pcie_slot *slots, size_t count)
 	update(CLOCKS + 8, 0, BIT(15));	/* PCIe core clock */
 	update(CLOCKS + 4, 0, BIT(19));	/* GPIO APB clock */
 	for (size_t i = 0; i < count; i++) {
+		uint32_t wrapper = BIT(2 * slots[i].c2c + slots[i].wrapper);
+
 		describe_port(&ports[i], &slots[i]);
-		setup_phy(&ports[i]);
+		if (!(wrappers & wrapper)) {
+			setup_phy_wrapper(&ports[i]);
+			wrappers |= wrapper;
+		}
 		perst |= BIT(slots[i].perst_gpio);
 	}
 	update(GPIO0, perst, 0);
@@ -213,8 +229,8 @@ void sg2044_pcie_init_x8(const struct sg2044_pcie_slot *slots, size_t count)
 		if (ports[i].started)
 			pending++;
 		else
-			printk(BIOS_WARNING, "PCIe slot %u: controller not ready\n",
-			       slots[i].slot);
+			printk(BIOS_WARNING, "PCIe C2C%u wrapper %u PHY%u: controller not ready\n",
+			       slots[i].c2c, slots[i].wrapper, slots[i].phy);
 	}
 	/* Poll all trained controllers together, including empty slots. */
 	stopwatch_init_msecs_expire(&sw, 1000);

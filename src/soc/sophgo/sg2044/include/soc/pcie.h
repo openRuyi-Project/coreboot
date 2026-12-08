@@ -9,10 +9,11 @@ struct sg2044_pcie_slot {
 	uint8_t c2c;
 	uint8_t wrapper;
 	uint8_t perst_gpio;
-	uint8_t slot;
+	uint8_t slot;	/* Physical slot number, or zero for an onboard device */
+	uint8_t phy;	/* First x4 PHY half */
+	uint8_t lanes;	/* 4 or 8 */
 };
 
-/* Initialize the CPU-mode x8 root ports wired on this board. */
-void sg2044_pcie_init_x8(const struct sg2044_pcie_slot *slots, size_t count);
+void sg2044_pcie_init(const struct sg2044_pcie_slot *slots, size_t count);
 
 #endif
