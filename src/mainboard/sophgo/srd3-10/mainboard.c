@@ -3,7 +3,6 @@
 #include <cbfs.h>
 #include <commonlib/device_tree.h>
 #include <console/console.h>
-#include <device/device.h>
 #include <device/mmio.h>
 #include <mcall.h>
 #include <soc/addressmap.h>
@@ -44,13 +43,3 @@ static void init_pcie_slots(void *unused)
 	sg2044_pcie_init(srd3_10, ARRAY_SIZE(srd3_10));
 }
 BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, init_pcie_slots, NULL);
-
-static void mainboard_init(void *unused)
-{
-	/* The SRD3-10 PHY supplies the RGMII receive delay. */
-	setbits32((void *)SG2044_TOP_MISC_CONTROL, SG2044_RGMII0_DISABLE_RX_DELAY);
-}
-
-struct chip_operations mainboard_ops = {
-	.init = mainboard_init,
-};
