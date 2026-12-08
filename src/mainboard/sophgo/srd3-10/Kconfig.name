@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config BOARD_SOPHGO_SRD3_10
-	bool "SG2044 SRD3-10"
+	bool "SG2044 SRD3-10 and SRD3-12"
 	help
-	  Build firmware for the SOPHGO SG2044 SRD3-10 reference board
+	  Build firmware for the SOPHGO SG2044 SRD3-10 and SRD3-12 reference boards
 	  with the standard PCIe address map.
