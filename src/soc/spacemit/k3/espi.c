@@ -184,6 +184,23 @@ negotiate:
 		udelay(1000);
 		goto negotiate;
 	}
-	return google_chromeec_mmio_init(config->peripheral_base0,
-					config->peripheral_base0 + 0x100, 0x200);
+	if (google_chromeec_mmio_init(config->peripheral_base0,
+				      config->peripheral_base0 + 0x100, 0x200))
+		return -1;
+
+	/*
+	 * The EC can clear the doorbell without consuming the packet while it
+	 * selects its host interface after reset. Require a matching HELLO
+	 * reply before sending the first board command. Keep the link up so
+	 * the EC can finish discovery.
+	 */
+	while (!stopwatch_expired(&deadline)) {
+		if (!google_chromeec_hello())
+			return 0;
+		mdelay(50);
+	}
+
+	google_chromeec_mmio_disable();
+	printk(BIOS_ERR, "K3 EC host interface did not answer HELLO\n");
+	return -1;
 }
