@@ -44,7 +44,7 @@ config OPENSBI_PLATFORM
 	default "generic"
 
 config OPENSBI_TEXT_START
-	default 0x00200000
+	default 0x00000000
 
 config RISCV_OPENSBI
 	default y
