@@ -54,6 +54,11 @@ void smp_pause(int working_hartid)
 	}
 }
 
+__weak bool smp_hart_is_present(unsigned int hartid)
+{
+	return true;
+}
+
 // must only be called by the WORKING_HARTID
 void smp_resume(void (*fn)(void *), void *arg)
 {
@@ -73,11 +78,18 @@ void smp_resume(void (*fn)(void *), void *arg)
 	// check that all harts are present
 
 	u32 count_awake_harts = 0;
+	u32 expected_secondaries = 0;
 	for (int i = 0; i < hart_count; i++) {
 		// The working hart never sleeps. It is a hard working hart.
 		if (i == working_hartid)
 			continue;
 
+		/* A disabled hart never initializes its stack or its HLS. */
+		if (CONFIG(RISCV_GET_HART_COUNT_AT_RUNTIME) && !smp_hart_is_present(i)) {
+			OTHER_HLS(i)->enabled = 0;
+			continue;
+		}
+		expected_secondaries++;
 		atomic_set(&OTHER_HLS(i)->entry.sync_b, HART_SLEEPING);
 
 		if (atomic_read(&OTHER_HLS(i)->entry.sync_a) != HART_SLEEPING) {
@@ -115,7 +127,7 @@ void smp_resume(void (*fn)(void *), void *arg)
 	}
 	printk(BIOS_DEBUG, "all harts up and running...\n");
 
-	if ((hart_count - 1) != count_awake_harts) { // exclude working hart
+	if (expected_secondaries != count_awake_harts) {
 		/*
 		 * Apparently one or more harts did not reach smp_pause before smp_resume has
 		 * been called by the working hart. That should not happen and may indicate we

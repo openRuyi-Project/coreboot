@@ -3,7 +3,11 @@
 #ifndef _RISCV_SMP_H
 #define _RISCV_SMP_H
 
+#include <stdbool.h>
+
 unsigned int smp_get_hart_count(void);
+/* A hart ID below the runtime count may be disabled in hardware. */
+bool smp_hart_is_present(unsigned int hartid);
 
 /*
  * This function is used to pause smp. Only the hart with hartid equal
