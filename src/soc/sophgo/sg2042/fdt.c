@@ -1,44 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <arch/smp/smp.h>
 #include <bootstate.h>
 #include <cbmem.h>
 #include <commonlib/device_tree.h>
-#include <device/mmio.h>
-#include <soc/addressmap.h>
 #include <soc/memory.h>
 #include <stdio.h>
+#include <string.h>
 
 static int fixup(struct device_tree_fixup *unused, struct device_tree *tree)
 {
 	struct sg2042_range ranges[SG2042_MAX_RANGES];
 	unsigned int count = sg2042_memory_map(ranges);
+	unsigned int harts = smp_get_hart_count();
+	struct device_tree_node *node;
 	void *cbmem_base;
 	size_t cbmem_size;
+
+	/* Rebuild the memory nodes from the active channel map. */
+	list_for_each(node, tree->root->children, list_node) {
+		const char *type = dt_find_string_prop(node, "device_type");
+
+		if (type && !strcmp(type, "memory"))
+			list_remove(&node->list_node);
+	}
 
 	for (unsigned int i = 0; i < count; i++) {
 		char path[40];
 		snprintf(path, sizeof(path), "/memory@%llx", (unsigned long long)ranges[i].base);
-		struct device_tree_node *node = dt_find_node_by_path(tree, path, NULL, NULL, 1);
+		node = dt_find_node_by_path(tree, path, NULL, NULL, 1);
 		if (!node)
 			return -1;
 		dt_add_string_prop(node, "device_type", "memory");
 		dt_add_reg_prop(node, &ranges[i].base, &ranges[i].size, 1, 2, 2);
-		dt_add_u32_prop(node, "numa-node-id", ranges[i].channel);
+		dt_add_u32_prop(node, "numa-node-id", ranges[i].node);
 	}
-	/* The SCP releases only enabled four-hart clusters. */
-	for (unsigned int i = 0; i < 16; i++) {
-		if (read32((void *)SG2042_MP_CONTROL(i)))
+	for (unsigned int i = 0; i < harts; i++) {
+		char path[32];
+
+		if (smp_hart_is_present(i))
 			continue;
-		unsigned int cluster = read32((void *)SG2042_MP_STATUS(i));
-		if (cluster >= 16)
+		snprintf(path, sizeof(path), "/cpus/cpu@%x", i);
+		node = dt_find_node_by_path(tree, path, NULL, NULL, 0);
+		if (!node)
 			return -1;
-		for (unsigned int j = 0; j < 4; j++) {
-			char path[32];
-			snprintf(path, sizeof(path), "/cpus/cpu@%x", 4 * cluster + j);
-			struct device_tree_node *cpu = dt_find_node_by_path(tree, path, NULL, NULL, 0);
-			if (!cpu)
-				return -1;
-			dt_add_string_prop(cpu, "status", "disabled");
-		}
+		dt_add_string_prop(node, "status", "disabled");
 	}
 	if (cbmem_get_region(&cbmem_base, &cbmem_size) ||
 	    !dt_add_reserved_memory_region(tree, "coreboot", NULL, (uintptr_t)cbmem_base,

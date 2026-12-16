@@ -13,7 +13,7 @@
 .section .text.cache_as_ram, "ax"
 .globl cache_as_ram
 cache_as_ram:
-	/* Only single-socket systems have stacks in this layout. */
+	/* Reject hart IDs without a reserved stack before bootblock uses them. */
 	csrr	t0, mhartid
 	li	t1, CONFIG_MAX_CPUS
 	bgeu	t0, t1, 1f

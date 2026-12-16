@@ -6,16 +6,20 @@
 SECTIONS
 {
 	DRAM_START(0)
-	OPENSBI(CONFIG_OPENSBI_TEXT_START, 2M)
+	/*
+	 * OpenSBI's RW data, hart stacks and heap must also fit its naturally
+	 * aligned PMP region when all 128 harts are present.
+	 */
+	OPENSBI(CONFIG_OPENSBI_TEXT_START, 4M)
 	RAMSTAGE(0x01000000, 2M)
-	MEM_STACK(0x01200000, 256K)
-	POSTRAM_CBFS_CACHE(0x01240000, 2M)
+	MEM_STACK(0x01200000, CONFIG_MAX_CPUS * 4K)
+	POSTRAM_CBFS_CACHE(_emem_stack, 2M)
 
-	/* The SCP releases all 64 harts at the first byte of zsbl.bin. */
+	/* Both sockets enter at the first byte of the primary socket's zsbl.bin. */
 	BOOTBLOCK(SG2042_ZSBL_BASE, 128K)
-	CAR_STACK(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE, 256K)
-	PRERAM_CBMEM_CONSOLE(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE + 256K, 8K)
-	CBFS_MCACHE(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE + 264K, 8K)
-	FMAP_CACHE(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE + 272K, 4K)
-	PRERAM_CBFS_CACHE(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE + 276K, 128K)
+	CAR_STACK(SG2042_ZSBL_BASE + CONFIG_ROM_SIZE, CONFIG_MAX_CPUS * 4K)
+	PRERAM_CBMEM_CONSOLE(_ecar_stack, 8K)
+	CBFS_MCACHE(_epreram_cbmem_console, 8K)
+	FMAP_CACHE(_ecbfs_mcache, 4K)
+	PRERAM_CBFS_CACHE(_efmap_cache, 128K)
 }
