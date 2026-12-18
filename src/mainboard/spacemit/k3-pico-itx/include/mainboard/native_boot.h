@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+void k3_read_board_eeprom(void);
+uint64_t k3_ddr_init(void);
+
 #define K3_NATIVE_FDT 0x13c000000ULL
 #define K3_NATIVE_FDT_LIMIT (256 * 1024)
 

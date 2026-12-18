@@ -6,18 +6,20 @@
 #include <spi_flash.h>
 #include <string.h>
 #include <mainboard/flash.h>
-#include <mainboard/early_ec.h>
+#include <mainboard/native_boot.h>
 #include <mainboard/power.h>
 
-uint64_t pico_itx_ddr_init(void)
+static uint8_t eeprom[256];
+static size_t eeprom_size;
+
+void k3_read_board_eeprom(void)
 {
-	uint8_t eeprom[256];
 	uint8_t offset = 0;
 	struct i2c_msg messages[] = {
 		{ .slave = 0x50, .buf = &offset, .len = 1 },
 		{ .slave = 0x50, .flags = I2C_M_RD, .buf = eeprom, .len = sizeof(eeprom) },
 	};
-	/* Pico ITX EEPROM: TWSI2, GPIO46/47 function 5, as in the SPL board setup. */
+	/* Module EEPROM: TWSI2, GPIO46/47 function 5, as in the SPL board setup. */
 	setbits32((void *)0xd401503c, 3);
 	uint32_t scl = read32((void *)0xd401e0b8);
 	uint32_t sda = read32((void *)0xd401e0bc);
@@ -27,12 +29,17 @@ uint64_t pico_itx_ddr_init(void)
 	write32((void *)0xd401e0b8, scl);
 	write32((void *)0xd401e0bc, sda);
 	if (ret)
-		printk(BIOS_WARNING, "DDR EEPROM read failed; using board default\n");
+		printk(BIOS_WARNING, "K3 EEPROM read failed, using board defaults\n");
 
+	eeprom_size = ret ? 0 : sizeof(eeprom);
+	pico_itx_parse_power_config(eeprom, eeprom_size);
+}
+
+uint64_t k3_ddr_init(void)
+{
 	/* Same fallback part-number as the original Pico ITX SPL device tree. */
-	uint64_t size = k3_dram_initialize("MT62F2G32D4DS", ret ? NULL : eeprom,
-					ret ? 0 : sizeof(eeprom));
-	pico_itx_parse_power_config(ret ? NULL : eeprom, ret ? 0 : sizeof(eeprom));
+	uint64_t size = k3_dram_initialize("MT62F2G32D4DS", eeprom_size ? eeprom : NULL,
+					  eeprom_size);
 	printk(BIOS_INFO, "K3 native coreboot: DDR checkpoint complete, %llu MiB configured\n",
 	       size / MiB);
 	return size;
