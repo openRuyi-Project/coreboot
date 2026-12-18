@@ -50,7 +50,7 @@ int k3_system_clock_init(void)
 	/* PLL1 runs at 2457.6 MHz. PLL6 retains its 3200 MHz parameters but
 	 * may still be powered down. Do not reprogram either shared PLL.
 	 */
-	if (read32((void *)PLL1_SWCR1) != 0x0b330ccc ||
+	if (k3_pll2_enable() || read32((void *)PLL1_SWCR1) != 0x0b330ccc ||
 	    (read32((void *)(PLL1_SWCR1 + 4)) & (PLL_ENABLE | 0xff00)) !=
 	    (PLL_ENABLE | 0xcd00) ||
 	    read32((void *)(PLL1_SWCR1 + 8)) != 0xa0558989 ||

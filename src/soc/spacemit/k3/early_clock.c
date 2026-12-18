@@ -9,6 +9,7 @@
 #include <device/mmio.h>
 #include <soc/addressmap.h>
 #include <soc/espi.h>
+#include <soc/system_clock.h>
 #include <timer.h>
 
 #define PLL2_SWCR1 (K3_APBS_BASE + 0x118)
@@ -23,19 +24,18 @@
 #define ESPI_CLOCK_ENABLES ((1U << 7) | (1U << 3) | (1U << 1))
 #define ESPI_RESET_DEASSERT ((1U << 2) | (1U << 0))
 
-int k3_espi_prepare_clock(void)
+int k3_pll2_enable(void)
 {
 	struct stopwatch deadline;
 	uint32_t value = read32((void *)PLL2_SWCR2);
-	/* PLL2 / 5 / 30 supplies 20 MHz. Validate the retained BootROM rate
-	 * before selecting it; do not retune a PLL shared with other consumers.
-	 */
+	/* PCIe, Ethernet and eSPI share the BootROM PLL2 rate. */
 	if (read32((void *)PLL2_SWCR1) != 0x0b3e2000 ||
 	    (value & 0xff00) != 0 || read32((void *)PLL2_SWCR3) != 0xa0558c8c) {
-		printk(BIOS_ERR, "K3 eSPI requires the BootROM 3 GHz PLL2 configuration\n");
+		printk(BIOS_ERR, "Unexpected K3 PLL2 configuration\n");
 		return -1;
 	}
-	write32((void *)PLL2_SWCR2, value | PLL2_ENABLE);
+	if (!(value & PLL2_ENABLE))
+		write32((void *)PLL2_SWCR2, value | PLL2_ENABLE);
 	stopwatch_init_usecs_expire(&deadline, 3000);
 	while (!(read32((void *)PLL_STATUS) & PLL2_LOCK)) {
 		if (stopwatch_expired(&deadline)) {
@@ -44,7 +44,17 @@ int k3_espi_prepare_clock(void)
 		}
 		udelay(5);
 	}
-	write32((void *)PLL2_SWCR2, read32((void *)PLL2_SWCR2) | PLL2_DIV5_ENABLE);
+	return 0;
+}
+
+int k3_espi_prepare_clock(void)
+{
+	uint32_t value;
+
+	if (k3_pll2_enable())
+		return -1;
+	/* PLL2 / 5 / 30 supplies the 20 MHz eSPI clock. */
+	setbits32((void *)PLL2_SWCR2, PLL2_DIV5_ENABLE);
 	if ((read32((void *)PLL2_SWCR2) & (PLL2_ENABLE | PLL2_DIV5_ENABLE)) !=
 	    (PLL2_ENABLE | PLL2_DIV5_ENABLE)) {
 		printk(BIOS_ERR, "K3 PLL2 output did not enable\n");
