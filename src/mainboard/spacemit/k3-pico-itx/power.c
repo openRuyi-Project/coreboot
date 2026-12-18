@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#include <delay.h>
 #include <commonlib/endian.h>
+#include <commonlib/helpers.h>
+#include <delay.h>
 #include <console/console.h>
 #include <device/i2c_simple.h>
 #include <mainboard/early_ec.h>
@@ -22,6 +23,8 @@
 #define PMBUS_PAGE 0x00
 #define AU4562_X100_PAGE 1
 #define AU4562_A100_PAGE 0
+#define TDA38740_X100_ADDRESS 0x42
+#define TDA38740_A100_ADDRESS 0x4f
 #define P1_ADDRESS 0x41
 #define P1_EXTERNAL_SLEEP_CONTROL 0x90
 #define P1_EXTERNAL_SLEEP_SHUTDOWN ((1U << 1) | (1U << 2) | (1U << 3))
@@ -29,6 +32,7 @@
 enum cpu_regulator {
 	CPU_REGULATOR_MPQ8645P,
 	CPU_REGULATOR_AU4562,
+	CPU_REGULATOR_TDA38740,
 	CPU_REGULATOR_UNKNOWN,
 };
 
@@ -69,6 +73,8 @@ void pico_itx_parse_power_config(const uint8_t *eeprom, size_t size)
 		}
 		if (len == 6 && !memcmp(name, "au4562", len))
 			cpu_regulator = CPU_REGULATOR_AU4562;
+		else if (len == 8 && !memcmp(name, "tda38740", len))
+			cpu_regulator = CPU_REGULATOR_TDA38740;
 		else if (len != 7 || memcmp(name, "mpq8655", len))
 			cpu_regulator = CPU_REGULATOR_UNKNOWN;
 	}
@@ -166,6 +172,27 @@ restore_page:
 	return ret;
 }
 
+static int tda38740_set_voltage(uint8_t address, unsigned int microvolts)
+{
+	uint8_t data[2], mode;
+
+	/* The module uses PMBus Linear16 with exponent -8. */
+	if (microvolts < 534000 || microvolts > 1000000 ||
+	    i2c_readb(CPU_REGULATOR_BUS, address, PMBUS_VOUT_MODE, &mode) ||
+	    mode != 0x18)
+		return -1;
+
+	uint16_t target = DIV_ROUND_UP(microvolts * 256U, 1000000U);
+	uint8_t command[] = { PMBUS_VOUT_COMMAND, target, target >> 8 };
+
+	if (i2c_write_raw(CPU_REGULATOR_BUS, address, command, sizeof(command)) ||
+	    i2c_read_bytes(CPU_REGULATOR_BUS, address, PMBUS_VOUT_COMMAND,
+			   data, sizeof(data)) || read_le16(data) != target)
+		return -1;
+	printk(BIOS_DEBUG, "K3 TDA38740: address %#x VOUT_COMMAND=%#x\n", address, target);
+	return 0;
+}
+
 static int p1_update_bits(uint8_t reg, uint8_t mask, uint8_t value)
 {
 	uint8_t old, updated;
@@ -183,7 +210,7 @@ static int p1_update_bits(uint8_t reg, uint8_t mask, uint8_t value)
 
 int pico_itx_power_init(void)
 {
-	/* P1 rails marked regulator-boot-on on both boards: BUCK1..6,
+	/* P1 rails marked regulator-boot-on on K3: BUCK1..6,
 	 * ALDO1/2/4 and DLDO1..7. ALDO3 is not a boot rail. Like SPL,
 	 * retain each rail's voltage when no init voltage is specified.
 	 */
@@ -202,10 +229,15 @@ int pico_itx_power_init(void)
 	/* Preserve X100/A100/external supply enables across standby. */
 	if (p1_update_bits(P1_EXTERNAL_SLEEP_CONTROL, P1_EXTERNAL_SLEEP_SHUTDOWN, 0))
 		return -1;
-	/* DEB1 has a fixed A100 supply. Pico ITX uses AU4562 page 0. */
+	/* DEB1 has a fixed A100 supply. Other modules use a dedicated output. */
 	if (cpu_regulator == CPU_REGULATOR_AU4562 &&
 	    au4562_set_voltage(AU4562_A100_PAGE, 950000)) {
 		printk(BIOS_ERR, "K3 AU4562: A100 voltage setup failed\n");
+		return -1;
+	}
+	if (cpu_regulator == CPU_REGULATOR_TDA38740 &&
+	    tda38740_set_voltage(TDA38740_A100_ADDRESS, 900000)) {
+		printk(BIOS_ERR, "K3 TDA38740: A100 voltage setup failed\n");
 		return -1;
 	}
 	if (ec_usb_hub && pico_itx_enable_usb_hub())
@@ -224,12 +256,14 @@ int mainboard_set_cpu_voltage(unsigned int microvolts)
 	case CPU_REGULATOR_AU4562:
 		ret = au4562_set_voltage(AU4562_X100_PAGE, microvolts);
 		break;
+	case CPU_REGULATOR_TDA38740:
+		ret = tda38740_set_voltage(TDA38740_X100_ADDRESS, microvolts);
+		break;
 	default:
 		printk(BIOS_ERR, "K3 CPU regulator: unsupported EEPROM PMIC Type\n");
 		return -1;
 	}
 	if (ret)
-		printk(BIOS_ERR, "K3 CPU regulator: %s voltage setup failed\n",
-		       cpu_regulator == CPU_REGULATOR_AU4562 ? "AU4562" : "MPQ8645P");
+		printk(BIOS_ERR, "K3 CPU regulator: X100 voltage setup failed\n");
 	return ret;
 }
