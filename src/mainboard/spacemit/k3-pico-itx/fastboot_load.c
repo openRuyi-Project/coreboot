@@ -7,6 +7,7 @@
 #include <halt.h>
 #include <mainboard/ec_update.h>
 #include <mainboard/native_boot.h>
+#include <mainboard/power.h>
 #include <soc/addressmap.h>
 #include <soc/usb_device.h>
 #include <stdio.h>
@@ -63,6 +64,7 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 	char command[65], reply[64];
 	size_t received = 0, expected = 0;
 	bool downloading = false, ready = false;
+	const bool has_ec = !k3_is_com260_ifx();
 	int status;
 
 	/* This profile follows a BootROM USB download, which enabled Port A.
@@ -76,7 +78,7 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 	uint8_t prompt[] = "K3 recovery: USB Fastboot ready for normal-spi.bin\n";
 	console_write_line(prompt, sizeof(prompt) - 1);
 	char ec_version[K3_EC_VERSION_SIZE];
-	if (!pico_itx_ec_version(ec_version)) {
+	if (has_ec && !pico_itx_ec_version(ec_version)) {
 		snprintf(reply, sizeof(reply), "EC firmware: %s\n", ec_version);
 		console_write_line((uint8_t *)reply, strlen(reply));
 	}
@@ -110,21 +112,21 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 				snprintf(reply, sizeof(reply), "OKAY0x%08x", (unsigned int)bytes);
 				status = respond(reply);
 			} else if (!strcmp(command, "getvar:product")) {
-				status = respond("OKAYk3-pico-itx");
+				status = respond(has_ec ? "OKAYk3-pico-itx" : "OKAYk3-com260-ifx");
 			} else if (!strcmp(command, "getvar:version-bootloader")) {
 				status = respond("OKAYcoreboot-k3-ddr");
-			} else if (!strcmp(command, "getvar:version-ec")) {
+			} else if (has_ec && !strcmp(command, "getvar:version-ec")) {
 				if (pico_itx_ec_version(ec_version)) {
 					status = respond("FAILEC unavailable");
 				} else {
 					snprintf(reply, sizeof(reply), "OKAY%s", ec_version);
 					status = respond(reply);
 				}
-			} else if (!strcmp(command, "getvar:partition-size:ec")) {
+			} else if (has_ec && !strcmp(command, "getvar:partition-size:ec")) {
 				status = respond("OKAY0x00040000");
-			} else if (!strcmp(command, "getvar:partition-type:ec")) {
+			} else if (has_ec && !strcmp(command, "getvar:partition-type:ec")) {
 				status = respond("OKAYraw");
-			} else if (!strcmp(command, "getvar:has-slot:ec")) {
+			} else if (has_ec && !strcmp(command, "getvar:has-slot:ec")) {
 				status = respond("OKAYno");
 			} else if (!strcmp(command, "getvar:version")) {
 				status = respond("OKAY0.4");
@@ -135,7 +137,7 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 				ready = false;
 				received = 0;
 				if (!parse_size(command + 9, &requested) || !requested ||
-				    (requested != bytes && requested > K3_EC_UPDATE_SIZE)) {
+				    (requested != bytes && (!has_ec || requested > K3_EC_UPDATE_SIZE))) {
 					status = respond("FAILrecovery payload size mismatch");
 				} else {
 					expected = requested;
@@ -143,7 +145,7 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 					status = respond(reply);
 					downloading = !status;
 				}
-			} else if (!strcmp(command, "flash:ec")) {
+			} else if (has_ec && !strcmp(command, "flash:ec")) {
 				ec_phase = NULL;
 				int result = ready ? pico_itx_ec_update(destination, received,
 								       ec_progress) : -1;
@@ -151,7 +153,7 @@ void pico_itx_fastboot_load(void *destination, size_t bytes)
 				received = 0;
 				status = respond(result ? "FAILEC update failed" :
 						 "OKAYEC verified; reboot EC to activate");
-			} else if (!strcmp(command, "oem reboot-ec")) {
+			} else if (has_ec && !strcmp(command, "oem reboot-ec")) {
 				ready = false;
 				status = respond(pico_itx_ec_reboot() ? "FAILEC reboot failed" :
 						 "OKAYWait 15 seconds, then reset the board");
