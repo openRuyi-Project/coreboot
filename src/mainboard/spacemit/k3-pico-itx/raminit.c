@@ -10,7 +10,7 @@
 #include <mainboard/power.h>
 
 static uint8_t eeprom[256];
-static size_t eeprom_size;
+static bool eeprom_valid;
 
 void k3_read_board_eeprom(void)
 {
@@ -26,20 +26,21 @@ void k3_read_board_eeprom(void)
 	write32((void *)0xd401e0b8, 0xc045);
 	write32((void *)0xd401e0bc, 0xc045);
 	int ret = platform_i2c_transfer(2, messages, ARRAY_SIZE(messages));
+	if (ret)
+		ret = platform_i2c_transfer(2, messages, ARRAY_SIZE(messages));
 	write32((void *)0xd401e0b8, scl);
 	write32((void *)0xd401e0bc, sda);
-	if (ret)
-		printk(BIOS_WARNING, "K3 EEPROM read failed, using board defaults\n");
-
-	eeprom_size = ret ? 0 : sizeof(eeprom);
-	pico_itx_parse_power_config(eeprom, eeprom_size);
+	eeprom_valid = !pico_itx_parse_power_config(eeprom, ret ? 0 : sizeof(eeprom));
+	if (!eeprom_valid)
+		printk(BIOS_WARNING, "K3: module EEPROM %s, using Pico ITX defaults\n",
+		       ret ? "read failed" : "invalid");
 }
 
 uint64_t k3_ddr_init(void)
 {
 	/* Same fallback part-number as the original Pico ITX SPL device tree. */
-	uint64_t size = k3_dram_initialize("MT62F2G32D4DS", eeprom_size ? eeprom : NULL,
-					  eeprom_size);
+	uint64_t size = k3_dram_initialize("MT62F2G32D4DS", eeprom_valid ? eeprom : NULL,
+					  eeprom_valid ? sizeof(eeprom) : 0);
 	printk(BIOS_INFO, "K3 native coreboot: DDR checkpoint complete, %llu MiB configured\n",
 	       size / MiB);
 	return size;

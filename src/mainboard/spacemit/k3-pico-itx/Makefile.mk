@@ -1,5 +1,5 @@
 ## SPDX-License-Identifier: GPL-2.0-only
-bootblock-y += bootblock.c romstage.c cbmem.c media.c uart.c power.c
+bootblock-y += bootblock.c romstage.c cbmem.c media.c uart.c power.c com260.c
 romstage-y += romstage.c cbmem.c media.c uart.c
 ramstage-y += cbmem.c media.c uart.c
 CPPFLAGS_common += -I$(src)/mainboard/$(MAINBOARDDIR)/include

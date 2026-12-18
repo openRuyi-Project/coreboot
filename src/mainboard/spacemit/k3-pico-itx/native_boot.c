@@ -7,6 +7,7 @@
 #include <mainboard/addressmap.h>
 #include <mainboard/flash.h>
 #include <mainboard/native_boot.h>
+#include <mainboard/power.h>
 #include <mcall.h>
 #include <spi_flash.h>
 
@@ -36,7 +37,8 @@ void pico_itx_native_boot(uint64_t trained_bytes)
 			   (void *)(CONFIG_K3_CBFS_BASE + region_offset(&cbfs))))
 		die("K3 native CBFS read failed\n");
 	void *fdt = (void *)K3_NATIVE_FDT;
-	size_t bytes = cbfs_load("k3-pico-itx.dtb", fdt, K3_NATIVE_FDT_LIMIT);
+	const char *dtb = k3_is_com260_ifx() ? "k3-com260-ifx.dtb" : "k3-pico-itx.dtb";
+	size_t bytes = cbfs_load(dtb, fdt, K3_NATIVE_FDT_LIMIT);
 	if (!bytes || pico_itx_set_fdt_memory(fdt, bytes, trained_bytes))
 		die("K3 native memory FDT validation failed\n");
 	HLS()->fdt = fdt;

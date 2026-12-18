@@ -4,7 +4,9 @@
 
 #include <types.h>
 
-void pico_itx_parse_power_config(const uint8_t *eeprom, size_t size);
+bool k3_is_com260_ifx(void);
+int com260_fan_init(void);
+int pico_itx_parse_power_config(const uint8_t *eeprom, size_t size);
 int pico_itx_power_init(void);
 
 #endif

@@ -36,19 +36,36 @@ enum cpu_regulator {
 	CPU_REGULATOR_UNKNOWN,
 };
 
-static enum cpu_regulator cpu_regulator;
-static bool ec_usb_hub;
+enum k3_board {
+	K3_UNKNOWN,
+	K3_UNSUPPORTED,
+	K3_DEB1,
+	K3_PICO_ITX,
+	K3_COM260_IFX,
+};
 
-void pico_itx_parse_power_config(const uint8_t *eeprom, size_t size)
+static enum cpu_regulator cpu_regulator;
+static enum k3_board board;
+
+bool k3_is_com260_ifx(void)
 {
+	return board == K3_COM260_IFX;
+}
+
+int pico_itx_parse_power_config(const uint8_t *eeprom, size_t size)
+{
+	enum k3_board product = K3_UNKNOWN;
 	/* Older DEB1 records omit PMIC Type and use the MPQ regulator. */
-	cpu_regulator = CPU_REGULATOR_MPQ8645P;
-	ec_usb_hub = false;
+	enum cpu_regulator regulator = CPU_REGULATOR_MPQ8645P;
+
+	/* Keep the Pico ITX defaults until the entire record is valid. */
+	cpu_regulator = CPU_REGULATOR_AU4562;
+	board = K3_PICO_ITX;
 	if (!eeprom || size < 11 || memcmp(eeprom, "TlvInfo\0", 8) || eeprom[8] != 1)
-		return;
+		return -1;
 	size_t end = 11 + read_be16(eeprom + 9);
 	if (end < 17 || end > size || eeprom[end - 6] != 0xfe || eeprom[end - 5] != 4)
-		return;
+		return -1;
 	uint32_t crc = 0xffffffff;
 	for (size_t i = 0; i < end - 4; i++) {
 		crc ^= eeprom[i];
@@ -56,28 +73,52 @@ void pico_itx_parse_power_config(const uint8_t *eeprom, size_t size)
 			crc = (crc >> 1) ^ (0xedb88320U & -(crc & 1));
 	}
 	if (~crc != read_be32(eeprom + end - 4))
-		return;
-	for (size_t pos = 11; pos + 2 <= end - 6; pos += 2 + eeprom[pos + 1]) {
-		size_t len = eeprom[pos + 1];
-		if (!eeprom[pos] || eeprom[pos] == 0xff || pos + 2 + len > end - 6)
-			return;
-		if (eeprom[pos] == 0x21 && len == 11 &&
-		    !memcmp(eeprom + pos + 2, "k3-pico-itx", len))
-			ec_usb_hub = true;
-		if (eeprom[pos] != 0x80)
+		return -1;
+	for (size_t pos = 11; pos < end - 6;) {
+		if (end - 6 - pos < 2)
+			return -1;
+		uint8_t type = eeprom[pos++];
+		size_t len = eeprom[pos++];
+		const uint8_t *name = eeprom + pos;
+
+		if (!type || type >= 0xfe || len > end - 6 - pos)
+			return -1;
+		pos += len;
+		if (type == 0x21) {
+			if (!len || product != K3_UNKNOWN)
+				return -1;
+			if (len == 7 && (!memcmp(name, "k3_deb1", len) ||
+					 !memcmp(name, "k3-deb1", len)))
+				product = K3_DEB1;
+			else if (len == 11 && !memcmp(name, "k3-pico-itx", len))
+				product = K3_PICO_ITX;
+			else if (len == 13 && !memcmp(name, "k3_com260_ifx", len))
+				product = K3_COM260_IFX;
+			else
+				product = K3_UNSUPPORTED;
+		}
+		if (type != 0x80)
 			continue;
-		const uint8_t *name = eeprom + pos + 2;
 		if (len >= 9 && !memcmp(name, "spacemit,", 9)) {
 			name += 9;
 			len -= 9;
 		}
 		if (len == 6 && !memcmp(name, "au4562", len))
-			cpu_regulator = CPU_REGULATOR_AU4562;
+			regulator = CPU_REGULATOR_AU4562;
 		else if (len == 8 && !memcmp(name, "tda38740", len))
-			cpu_regulator = CPU_REGULATOR_TDA38740;
+			regulator = CPU_REGULATOR_TDA38740;
 		else if (len != 7 || memcmp(name, "mpq8655", len))
-			cpu_regulator = CPU_REGULATOR_UNKNOWN;
+			regulator = CPU_REGULATOR_UNKNOWN;
 	}
+
+	if (product == K3_UNKNOWN)
+		return -1;
+	if (product == K3_UNSUPPORTED)
+		die("K3: unsupported module product\n");
+
+	board = product;
+	cpu_regulator = regulator;
+	return 0;
 }
 
 static int read_word(uint8_t reg, uint16_t *value)
@@ -240,7 +281,7 @@ int pico_itx_power_init(void)
 		printk(BIOS_ERR, "K3 TDA38740: A100 voltage setup failed\n");
 		return -1;
 	}
-	if (ec_usb_hub && pico_itx_enable_usb_hub())
+	if (board == K3_PICO_ITX && pico_itx_enable_usb_hub())
 		printk(BIOS_ERR, "K3 USB2 hub: EC power enable failed\n");
 	return 0;
 }
