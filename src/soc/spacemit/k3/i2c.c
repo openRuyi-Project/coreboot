@@ -9,6 +9,8 @@
 
 #define TWSI2_BASE 0xd4012000
 #define TWSI2_CLOCK 0xd4015038
+#define TWSI6_BASE 0xd4018800
+#define TWSI6_CLOCK 0xd4015060
 #define TWSI8_BASE 0xd401d800
 #define TWSI8_CLOCK 0xd4015020
 #define ICR 0x00
@@ -79,7 +81,26 @@ static int transfer_byte(uintptr_t base, uint8_t *data, bool read, uint32_t flag
 
 int platform_i2c_transfer(unsigned int bus, struct i2c_msg *segments, int count)
 {
-	if ((bus != 2 && bus != 8) || !segments || count <= 0)
+	uintptr_t base, clock_reg;
+
+	switch (bus) {
+	case 2:
+		base = TWSI2_BASE;
+		clock_reg = TWSI2_CLOCK;
+		break;
+	case 6:
+		base = TWSI6_BASE;
+		clock_reg = TWSI6_CLOCK;
+		break;
+	case 8:
+		base = TWSI8_BASE;
+		clock_reg = TWSI8_CLOCK;
+		break;
+	default:
+		return -1;
+	}
+
+	if (!segments || count <= 0)
 		return -1;
 	for (int i = 0; i < count; i++) {
 		if (segments[i].slave > 0x7f || !segments[i].len || !segments[i].buf ||
@@ -87,10 +108,7 @@ int platform_i2c_transfer(unsigned int bus, struct i2c_msg *segments, int count)
 			return -1;
 	}
 
-	uintptr_t base = bus == 2 ? TWSI2_BASE : TWSI8_BASE;
-	uintptr_t clock_reg = bus == 2 ? TWSI2_CLOCK : TWSI8_CLOCK;
-
-	/* TWSI2 and TWSI8 use PLL1 / 78. Keep the shared PLL configuration unchanged. */
+	/* All three controllers use PLL1 / 78. Keep the shared PLL configuration unchanged. */
 	if (read32((void *)(K3_APBS_BASE + 0x100)) != 0x0b330ccc ||
 	    (read32((void *)(K3_APBS_BASE + 0x104)) & 0x1ff00) != 0x1cd00 ||
 	    read32((void *)(K3_APBS_BASE + 0x108)) != 0xa0558989 ||
