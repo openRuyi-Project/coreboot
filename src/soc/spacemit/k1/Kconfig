@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config SOC_SPACEMIT_K1
+	bool
+	select ARCH_RISCV_RV64
+	select ARCH_RISCV_S
+	select ARCH_RISCV_U
+	select ARCH_RISCV_PMP
+	select ARCH_BOOTBLOCK_RISCV
+	select ARCH_VERSTAGE_RISCV
+	select ARCH_ROMSTAGE_RISCV
+	select ARCH_RAMSTAGE_RISCV
+	select DRIVERS_UART_8250MEM_32
+	select DRIVERS_UART_8250MEM_UUE
+	select UART_OVERRIDE_REFCLK
+	select RISCV_HAS_OPENSBI
+	select FLATTENED_DEVICE_TREE
+	select BOOT_DEVICE_NOT_SPI_FLASH
+	select BOOT_DEVICE_MEMORY_MAPPED
+	select CBFS_VERIFICATION
+
+if SOC_SPACEMIT_K1
+
+config MEMLAYOUT_LD_FILE
+	default "src/soc/spacemit/k1/memlayout.ld"
+
+config SEPARATE_ROMSTAGE
+	default n
+
+config RISCV_ARCH
+	default "rv64gc"
+
+config RISCV_ABI
+	default "lp64d"
+
+config RISCV_CODEMODEL
+	default "medany"
+
+# The first-stage loader passes only hart 0. OpenSBI manages secondary harts.
+config MAX_CPUS
+	default 1
+
+config RISCV_WORKING_HARTID
+	default 0
+
+config OPENSBI_PLATFORM
+	default "generic"
+
+config OPENSBI_TEXT_START
+	default 0x0
+
+config RISCV_OPENSBI
+	default y
+
+endif

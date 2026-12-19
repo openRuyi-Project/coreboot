@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#ifndef SOC_SPACEMIT_K1_ADDRESSMAP_H
+#define SOC_SPACEMIT_K1_ADDRESSMAP_H
+
+#define K1_ROM_BASE		0x20000000
+#define K1_DDR_BASE		0xc0000000
+#define K1_UART0_BASE		0xd4017000
+#define K1_CLINT_BASE		0xe4000000
+
+#endif
