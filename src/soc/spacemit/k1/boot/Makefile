@@ -11,5 +11,5 @@ SOURCES := start.S boot.c power.c dram/dram.c mmc.c
 $(OUT)/loader.bin: $(OUT)/loader.elf
 	$(OBJCOPY) -O binary $< $@
 
-$(OUT)/loader.elf: $(SOURCES) boot.ld $(OUT)/k1_training.h
-	$(CC) $(CFLAGS) -I$(OUT) -Wl,--build-id=none,--gc-sections -T boot.ld $(SOURCES) -o $@
+$(OUT)/loader.elf: $(SOURCES) boot.ld ../include/soc/boot_settings.h $(OUT)/k1_training.h
+	$(CC) $(CFLAGS) -I$(OUT) -I../include -Wl,--build-id=none,--gc-sections -T boot.ld $(SOURCES) -o $@

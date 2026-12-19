@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <soc/boot_settings.h>
 
 #define BIT(n)			(1U << (n))
 #define REG32(addr)		(*(volatile uint32_t *)(uintptr_t)(addr))
@@ -178,10 +179,42 @@ static uint32_t crc32(const uint8_t *data, size_t len)
 	return ~crc;
 }
 
+/* Only the eMMC layout reserves settings. The ROM CRC starts at the bootblock. */
+static int valid(const struct settings_record *r)
+{
+	return r->magic == K1_RECORD_MAGIC &&
+	       !(r->defaults & ~K1_DEFAULTS_MASK) && r->mode <= K1_MODE_REPORT &&
+	       r->crc == crc32((const uint8_t *)r, offsetof(struct settings_record, crc));
+}
+
+static void select_settings(void)
+{
+	const uintptr_t base = ROM_BASE + K1_SETTINGS_OFFSET;
+	struct k1_boot_settings *boot = (void *)base;
+	const struct settings_record *a = (void *)(base + K1_SETTINGS_STRIDE);
+	const struct settings_record *b = (void *)(base + 2 * K1_SETTINGS_STRIDE);
+
+	if (!image.emmc || boot->magic != K1_SETTINGS_MAGIC) {
+		boot->magic = 0;
+		return;
+	}
+
+	/* Update only the DRAM copy of the marker sector. */
+	if (valid(b) && (!valid(a) || (int32_t)(b->generation - a->generation) > 0))
+		a = b;
+	boot->defaults = UINT32_MAX;
+	boot->mode = 0;
+	if (valid(a)) {
+		boot->defaults = a->defaults;
+		boot->mode = a->mode;
+	}
+}
+
 void k1_boot(void)
 {
 	uint8_t *entry = (uint8_t *)(ROM_BASE + BOOTBLOCK_OFFSET);
 	const unsigned int length = ROM_SIZE - BOOTBLOCK_OFFSET;
+	const unsigned int start = image.emmc ? K1_SETTINGS_OFFSET : BOOTBLOCK_OFFSET;
 
 	REG32(GENERIC_COUNTER) |= BIT(0);
 	uart_init();
@@ -204,8 +237,8 @@ void k1_boot(void)
 	}
 	print("K1: DDR ready\n");
 	for (unsigned int attempt = 0; attempt < 3; attempt++) {
-		if (k1_mmc_read(image.emmc, BOOTBLOCK_OFFSET / BLOCK_SIZE, entry,
-				length / BLOCK_SIZE)) {
+		if (k1_mmc_read(image.emmc, start / BLOCK_SIZE, (void *)(ROM_BASE + start),
+				(ROM_SIZE - start) / BLOCK_SIZE)) {
 			print("K1: media read failed\n");
 			continue;
 		}
@@ -216,6 +249,7 @@ void k1_boot(void)
 	return;
 
 start:
+	select_settings();
 	print("K1: starting coreboot\n");
 	__asm__ volatile ("fence iorw, iorw\nfence.i" ::: "memory");
 	((void (*)(unsigned long, unsigned long))entry)(0, 0);

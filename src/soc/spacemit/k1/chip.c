@@ -6,7 +6,9 @@
 #include <console/console.h>
 #include <device/device.h>
 #include <device/mmio.h>
+#include <program_loading.h>
 #include <soc/addressmap.h>
+#include <soc/boot_settings.h>
 
 #define K1_DDR_CS_MAP(cs)	(K1_DDR_BASE + 0x200 + 8 * (uintptr_t)(cs))
 #define K1_LOW_RAM_LIMIT	(2ULL * GiB)
@@ -14,6 +16,17 @@
 
 DEFINE_BIT(DDR_CS_ENABLED, 0)
 DEFINE_BITFIELD(DDR_CS_SIZE, 20, 16)
+
+static const struct k1_boot_settings *const settings =
+	(const void *)(K1_ROM_BASE + K1_SETTINGS_OFFSET);
+
+int prog_locate_hook(struct prog *prog)
+{
+	if (prog_type(prog) == PROG_OPENSBI && settings->magic == K1_SETTINGS_MAGIC &&
+	    settings->mode > 0 && settings->mode <= K1_MODE_REPORT)
+		prog->name = CONFIG_CBFS_PREFIX "/opensbi-rva23";
+	return 0;
+}
 
 static uint64_t low_ram_size;
 static uint64_t high_ram_size;
@@ -62,6 +75,15 @@ static int fixup_memory(struct device_tree_fixup *fixup, struct device_tree *tre
 {
 	void *cbmem;
 	size_t bytes;
+
+	if (settings->magic == K1_SETTINGS_MAGIC) {
+		struct device_tree_node *chosen =
+			dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
+		if (!chosen)
+			return -1;
+		dt_add_u32_prop(chosen, "ruyi,k1-settings", settings->defaults);
+		dt_add_u32_prop(chosen, "ruyi,rva23u64-mode", settings->mode);
+	}
 
 	/* The payload expects one address/size pair per memory node. */
 	if (high_ram_size && set_memory_node(tree, "/memory@100000000", K1_HIGH_RAM_BASE,
