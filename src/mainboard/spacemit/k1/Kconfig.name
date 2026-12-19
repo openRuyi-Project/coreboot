@@ -3,4 +3,5 @@
 config BOARD_SPACEMIT_K1
 	bool "K1"
 	help
-	  Boot the Banana Pi BPI-F3 with the SpacemiT K1 SRAM loader.
+	  Select the device tree from the K1 board EEPROM. The firmware
+	  currently supports the Banana Pi BPI-F3.
