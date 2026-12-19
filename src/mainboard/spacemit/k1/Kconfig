@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+if BOARD_SPACEMIT_K1
+
+config BOARD_SPECIFIC_OPTIONS
+	def_bool y
+	select SOC_SPACEMIT_K1
+	select BOARD_ROMSIZE_KB_4096
+	select MISSING_BOARD_RESET
+
+config FMDFILE
+	default "src/mainboard/spacemit/k1/boot.fmd"
+
+config MAINBOARD_DIR
+	default "spacemit/k1"
+
+config MAINBOARD_PART_NUMBER
+	default "K1"
+
+endif

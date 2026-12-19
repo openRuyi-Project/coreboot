@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
+chip soc/spacemit/k1
+	device cpu_cluster 0 on ops spacemit_k1_cpu_ops end
+end

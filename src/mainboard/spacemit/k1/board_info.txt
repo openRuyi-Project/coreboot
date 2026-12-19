@@ -1,0 +1,2 @@
+Category: sbc
+Flashrom support: n
