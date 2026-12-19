@@ -45,7 +45,8 @@ static const volatile struct {
 	char magic[8];
 	uint32_t emmc;
 	uint32_t crc;
-} image = { "K1RUYI01", 0x12345678, 0x5a5a5a5a };
+} image = { { 'K', '1', 'R', 'U', 'Y', 'I', '0', '1' },
+		   0x12345678, 0x5a5a5a5a };
 
 void *memcpy(void *dest, const void *src, size_t len)
 {
