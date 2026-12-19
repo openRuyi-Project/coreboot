@@ -52,7 +52,11 @@
 #define EEPROM_SIZE		256
 #define TLV_HEADER_SIZE		11
 #define TLV_PRODUCT		0x21
+#define TLV_BASE_MAC		0x24
+#define TLV_MAC_COUNT		0x2a
 #define TLV_CRC32		0xfe
+#define ETH_PORTS		2
+#define MAC_LEN			6
 
 static int transfer_byte(uint32_t flags, uint8_t tx, uint8_t *rx)
 {
@@ -126,6 +130,13 @@ restore:
 	return ret;
 }
 
+static bool valid_mac(const uint8_t *mac, size_t len)
+{
+	static const uint8_t zero[MAC_LEN];
+
+	return mac && len == MAC_LEN && !(mac[0] & 1) && memcmp(mac, zero, MAC_LEN);
+}
+
 static uint32_t onie_crc32(const uint8_t *data, size_t len)
 {
 	uint32_t crc = UINT32_MAX;
@@ -141,11 +152,17 @@ static uint32_t onie_crc32(const uint8_t *data, size_t len)
 struct board_info {
 	const uint8_t *product;
 	size_t product_len;
+	const uint8_t *base_mac;
+	unsigned int mac_count;
 };
+
+/* The FDT keeps property values by reference until it is flattened. */
+static uint8_t mac[ETH_PORTS][MAC_LEN];
 
 static bool parse_eeprom(const uint8_t data[EEPROM_SIZE], struct board_info *info)
 {
 	size_t end = TLV_HEADER_SIZE + read_be16(data + 9);
+	bool seen_base = false, seen_count = false;
 
 	if (memcmp(data, "TlvInfo", 8) || data[8] != 1 ||
 	    end < TLV_HEADER_SIZE + 6 || end > EEPROM_SIZE)
@@ -171,6 +188,17 @@ static bool parse_eeprom(const uint8_t data[EEPROM_SIZE], struct board_info *inf
 				return false;
 			info->product = data + pos;
 			info->product_len = len;
+			break;
+		case TLV_BASE_MAC:
+			if (!seen_base && valid_mac(data + pos, len))
+				info->base_mac = data + pos;
+			else
+				info->base_mac = NULL;
+			seen_base = true;
+			break;
+		case TLV_MAC_COUNT:
+			info->mac_count = !seen_count && len == 2 ? read_be16(data + pos) : 0;
+			seen_count = true;
 			break;
 		}
 		pos += len;
@@ -198,8 +226,58 @@ static const char *board_dtb(const struct board_info *info)
 	return NULL;
 }
 
+static bool ethernet_addresses(const struct board_info *info)
+{
+	const uint8_t *base = info->base_mac;
+	unsigned int count = info->mac_count;
+
+	/* The allocated block must stay within one vendor prefix. */
+	if (!base || count < ETH_PORTS || (read_be32(base + 2) & 0xffffff) > 0x1000000 - count)
+		return false;
+	for (unsigned int port = 0; port < ETH_PORTS; port++) {
+		memcpy(mac[port], base, MAC_LEN);
+		write_be32(mac[port] + 2, read_be32(base + 2) + port);
+	}
+	return true;
+}
+
+static const uint8_t *existing_mac(const struct device_tree_node *node)
+{
+	const void *data;
+	size_t len;
+
+	if (!node)
+		return NULL;
+	dt_find_bin_prop(node, "mac-address", &data, &len);
+	if (valid_mac(data, len))
+		return data;
+	dt_find_bin_prop(node, "local-mac-address", &data, &len);
+	return valid_mac(data, len) ? data : NULL;
+}
+
+static int fixup_ethernet(struct device_tree_fixup *fixup, struct device_tree *tree)
+{
+	struct device_tree_node *ports[] = {
+		dt_find_node_by_alias(tree, "ethernet0"),
+		dt_find_node_by_alias(tree, "ethernet1"),
+	};
+	const uint8_t *existing[] = { existing_mac(ports[0]), existing_mac(ports[1]) };
+
+	if (ports[0] == ports[1])
+		return 0;
+	for (unsigned int i = 0; i < ETH_PORTS; i++) {
+		if (!ports[i] || existing[i])
+			continue;
+		if (existing[i ^ 1] && !memcmp(existing[i ^ 1], mac[i], MAC_LEN))
+			continue;
+		dt_add_bin_prop(ports[i], "local-mac-address", mac[i], MAC_LEN);
+	}
+	return 0;
+}
+
 static void prepare_fdt(void *unused)
 {
+	static struct device_tree_fixup ethernet = { .fixup = fixup_ethernet };
 	struct board_info info = { 0 };
 	uint8_t data[EEPROM_SIZE];
 	const char *name = BPI_F3_DTB;
@@ -213,6 +291,10 @@ static void prepare_fdt(void *unused)
 		if (!name)
 			die("K1: Unsupported EEPROM product %.*s\n",
 			    (int)info.product_len, (const char *)info.product);
+		if (ethernet_addresses(&info))
+			list_insert_after(&ethernet.list_node, &device_tree_fixups);
+		else
+			printk(BIOS_WARNING, "K1: No valid Ethernet addresses in EEPROM\n");
 	}
 
 	fdt = cbfs_map(name, &size);
