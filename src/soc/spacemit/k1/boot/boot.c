@@ -43,7 +43,7 @@ int k1_mmc_read(int emmc, unsigned int lba, void *dst, unsigned int blocks);
 
 static const volatile struct {
 	char magic[8];
-	uint32_t emmc;
+	uint32_t media;
 	uint32_t crc;
 } image = { { 'K', '1', 'R', 'U', 'Y', 'I', '0', '1' },
 		   0x12345678, 0x5a5a5a5a };
@@ -188,14 +188,15 @@ static int valid(const struct settings_record *r)
 	       r->crc == crc32((const uint8_t *)r, offsetof(struct settings_record, crc));
 }
 
-static void select_settings(void)
+static void select_settings(enum k1_boot_media media)
 {
 	const uintptr_t base = ROM_BASE + K1_SETTINGS_OFFSET;
 	struct k1_boot_settings *boot = (void *)base;
 	const struct settings_record *a = (void *)(base + K1_SETTINGS_STRIDE);
 	const struct settings_record *b = (void *)(base + 2 * K1_SETTINGS_STRIDE);
 
-	if (!image.emmc || boot->magic != K1_SETTINGS_MAGIC) {
+	boot->media = media;
+	if (media != K1_BOOT_EMMC || boot->magic != K1_SETTINGS_MAGIC) {
 		boot->magic = 0;
 		return;
 	}
@@ -213,16 +214,19 @@ static void select_settings(void)
 
 void k1_boot(void)
 {
+	const enum k1_boot_media media = image.media;
 	uint8_t *entry = (uint8_t *)(ROM_BASE + BOOTBLOCK_OFFSET);
 	const unsigned int length = ROM_SIZE - BOOTBLOCK_OFFSET;
-	const unsigned int start = image.emmc ? K1_SETTINGS_OFFSET : BOOTBLOCK_OFFSET;
+	const unsigned int start = media == K1_BOOT_EMMC ? K1_SETTINGS_OFFSET : BOOTBLOCK_OFFSET;
 
 	REG32(GENERIC_COUNTER) |= BIT(0);
 	uart_init();
 	print("K1 SRAM: ");
-	print(image.emmc ? "eMMC boot0\n" : "SD\n");
-	if (image.emmc > 1)
+	if (media != K1_BOOT_SD && media != K1_BOOT_EMMC) {
+		print("invalid boot medium\n");
 		return;
+	}
+	print(media == K1_BOOT_EMMC ? "eMMC boot0\n" : "SD\n");
 	/* Retain the K1 boot clock tree through LPDDR4X training. */
 	REG32(CLOCK_GATES) |= 0x2dffff;
 	if (bus_init()) {
@@ -238,7 +242,8 @@ void k1_boot(void)
 	}
 	print("K1: DDR ready\n");
 	for (unsigned int attempt = 0; attempt < 3; attempt++) {
-		if (k1_mmc_read(image.emmc, start / BLOCK_SIZE, (void *)(ROM_BASE + start),
+		if (k1_mmc_read(media == K1_BOOT_EMMC, start / BLOCK_SIZE,
+				(void *)(ROM_BASE + start),
 				(ROM_SIZE - start) / BLOCK_SIZE)) {
 			print("K1: media read failed\n");
 			continue;
@@ -250,7 +255,7 @@ void k1_boot(void)
 	return;
 
 start:
-	select_settings();
+	select_settings(media);
 	print("K1: starting coreboot\n");
 	__asm__ volatile ("fence iorw, iorw\nfence.i" ::: "memory");
 	((void (*)(unsigned long, unsigned long))entry)(0, 0);

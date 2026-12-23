@@ -20,6 +20,11 @@ DEFINE_BITFIELD(DDR_CS_SIZE, 20, 16)
 static const struct k1_boot_settings *const settings =
 	(const void *)(K1_ROM_BASE + K1_SETTINGS_OFFSET);
 
+enum k1_boot_media k1_boot_media(void)
+{
+	return settings->media;
+}
+
 int prog_locate_hook(struct prog *prog)
 {
 	if (prog_type(prog) == PROG_OPENSBI && settings->magic == K1_SETTINGS_MAGIC &&
@@ -73,14 +78,14 @@ static int set_memory_node(struct device_tree *tree, const char *path, u64 base,
 
 static int fixup_memory(struct device_tree_fixup *fixup, struct device_tree *tree)
 {
+	struct device_tree_node *chosen = dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
 	void *cbmem;
 	size_t bytes;
 
+	if (!chosen)
+		return -1;
+	dt_add_u32_prop(chosen, "ruyi,k1-boot-media", k1_boot_media());
 	if (settings->magic == K1_SETTINGS_MAGIC) {
-		struct device_tree_node *chosen =
-			dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
-		if (!chosen)
-			return -1;
 		dt_add_u32_prop(chosen, "ruyi,k1-settings", settings->defaults);
 		dt_add_u32_prop(chosen, "ruyi,rva23u64-mode", settings->mode);
 	}
