@@ -6,7 +6,7 @@ OUT ?= build
 CFLAGS := -Os -march=rv64gc_zicsr_zifencei -mabi=lp64 -mcmodel=medany \
 	-ffreestanding -nostdlib -static -fno-pie -fno-stack-protector \
 	-mno-relax -ffunction-sections -fdata-sections -Wall -Wextra -Werror
-SOURCES := start.S boot.c power.c dram/dram.c mmc.c
+SOURCES := start.S boot.c power.c dram/dram.c mmc.c qspi.c
 
 $(OUT)/loader.bin: $(OUT)/loader.elf
 	$(OBJCOPY) -O binary $< $@

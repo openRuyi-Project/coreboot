@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* SpacemiT K1 SRAM loader for SD and eMMC boot partition 1. */
+/* SpacemiT K1 SRAM loader for SD, eMMC boot partition 1 and SPI NOR. */
 
 #include <stdint.h>
 #include <stddef.h>
@@ -40,6 +40,8 @@ void k1_udelay(unsigned int us);
 int k1_cpu_init(void);
 int k1_dram_init(void);
 int k1_mmc_read(int emmc, unsigned int lba, void *dst, unsigned int blocks);
+int k1_spi_init(void);
+int k1_spi_read(unsigned int offset, void *dst, unsigned int bytes);
 
 static const volatile struct {
 	char magic[8];
@@ -180,7 +182,25 @@ static uint32_t crc32(const uint8_t *data, size_t len)
 	return ~crc;
 }
 
-/* Only the eMMC layout reserves settings. The ROM CRC starts at the bootblock. */
+static int load_image(enum k1_boot_media media)
+{
+	const unsigned int start = media == K1_BOOT_EMMC ? K1_SETTINGS_OFFSET : BOOTBLOCK_OFFSET;
+	void *slots = (void *)(ROM_BASE + K1_SETTINGS_OFFSET + K1_SETTINGS_STRIDE);
+	void *dst = (void *)(ROM_BASE + start);
+
+	if (media != K1_BOOT_SPI)
+		return k1_mmc_read(media == K1_BOOT_EMMC, start / BLOCK_SIZE, dst,
+				   (ROM_SIZE - start) / BLOCK_SIZE);
+
+	/*
+	 * The two SPI erase sectors follow the ROM so an update preserves them.
+	 * Copy them to the same DRAM slots used for eMMC boot0.
+	 */
+	if (k1_spi_init() || k1_spi_read(start, dst, ROM_SIZE - start))
+		return -1;
+	return k1_spi_read(ROM_SIZE, slots, 2 * K1_SETTINGS_STRIDE);
+}
+
 static int valid(const struct settings_record *r)
 {
 	return r->magic == K1_RECORD_MAGIC &&
@@ -196,7 +216,9 @@ static void select_settings(enum k1_boot_media media)
 	const struct settings_record *b = (void *)(base + 2 * K1_SETTINGS_STRIDE);
 
 	boot->media = media;
-	if (media != K1_BOOT_EMMC || boot->magic != K1_SETTINGS_MAGIC) {
+	if (media == K1_BOOT_SPI)
+		boot->magic = K1_SETTINGS_MAGIC;
+	if (media == K1_BOOT_SD || boot->magic != K1_SETTINGS_MAGIC) {
 		boot->magic = 0;
 		return;
 	}
@@ -217,16 +239,20 @@ void k1_boot(void)
 	const enum k1_boot_media media = image.media;
 	uint8_t *entry = (uint8_t *)(ROM_BASE + BOOTBLOCK_OFFSET);
 	const unsigned int length = ROM_SIZE - BOOTBLOCK_OFFSET;
-	const unsigned int start = media == K1_BOOT_EMMC ? K1_SETTINGS_OFFSET : BOOTBLOCK_OFFSET;
 
 	REG32(GENERIC_COUNTER) |= BIT(0);
 	uart_init();
 	print("K1 SRAM: ");
-	if (media != K1_BOOT_SD && media != K1_BOOT_EMMC) {
+	if (media == K1_BOOT_SD)
+		print("SD\n");
+	else if (media == K1_BOOT_EMMC)
+		print("eMMC boot0\n");
+	else if (media == K1_BOOT_SPI)
+		print("SPI NOR\n");
+	else {
 		print("invalid boot medium\n");
 		return;
 	}
-	print(media == K1_BOOT_EMMC ? "eMMC boot0\n" : "SD\n");
 	/* Retain the K1 boot clock tree through LPDDR4X training. */
 	REG32(CLOCK_GATES) |= 0x2dffff;
 	if (bus_init()) {
@@ -242,9 +268,7 @@ void k1_boot(void)
 	}
 	print("K1: DDR ready\n");
 	for (unsigned int attempt = 0; attempt < 3; attempt++) {
-		if (k1_mmc_read(media == K1_BOOT_EMMC, start / BLOCK_SIZE,
-				(void *)(ROM_BASE + start),
-				(ROM_SIZE - start) / BLOCK_SIZE)) {
+		if (load_image(media)) {
 			print("K1: media read failed\n");
 			continue;
 		}
