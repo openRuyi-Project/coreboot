@@ -231,7 +231,7 @@ static const char *parse_eeprom(const uint8_t data[EEPROM_SIZE], struct board_in
 		pos += len;
 	}
 
-	return info->product ? NULL : "missing product TLV";
+	return NULL;
 }
 
 static bool read_board_info(uint8_t data[EEPROM_SIZE], struct board_info *info)
@@ -258,6 +258,9 @@ static const char *board_dtb(const struct board_info *info)
 	} boards[] = {
 		{ "k1-bananapi-f3", BPI_F3_DTB },
 	};
+
+	if (!info->product)
+		return BPI_F3_DTB;
 
 	for (size_t i = 0; i < ARRAY_SIZE(boards); i++) {
 		if (info->product_len == strlen(boards[i].product) &&
