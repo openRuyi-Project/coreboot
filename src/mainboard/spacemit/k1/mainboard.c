@@ -249,6 +249,7 @@ static bool read_board_info(uint8_t data[EEPROM_SIZE], struct board_info *info)
 }
 
 #define BPI_F3_DTB "k1-bananapi-f3.dtb"
+#define ORANGEPI_RV2_DTB "k1-orangepi-rv2.dtb"
 
 static const char *board_dtb(const struct board_info *info)
 {
@@ -257,6 +258,9 @@ static const char *board_dtb(const struct board_info *info)
 		const char *dtb;
 	} boards[] = {
 		{ "k1-bananapi-f3", BPI_F3_DTB },
+		{ "x1_orangepi-rv2", ORANGEPI_RV2_DTB },
+		{ "k1-x_InnoBoard-Pi", ORANGEPI_RV2_DTB },
+		{ "k1-orangepi-rv2", ORANGEPI_RV2_DTB },
 	};
 
 	if (!info->product)
