@@ -10,6 +10,12 @@ endchoice
 
 source "src/mainboard/sophgo/*/Kconfig"
 
+config SOPHGO_SD_RECOVERY
+	bool "Build an SD recovery image"
+	default n
+	help
+	  Ignore persistent boot settings and request RAM-backed UEFI variables.
+
 config MAINBOARD_VENDOR
 	default "SOPHGO"
 

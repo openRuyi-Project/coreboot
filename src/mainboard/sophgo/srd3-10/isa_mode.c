@@ -88,19 +88,22 @@ static uint8_t read_mode(void)
 
 static int mode_handoff(struct device_tree_fixup *unused, struct device_tree *tree)
 {
-	if (boot_mode != MODE_REPORT)
+	if (!CONFIG(SOPHGO_SD_RECOVERY) && boot_mode != MODE_REPORT)
 		return 0;
 	struct device_tree_node *chosen = dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
 	if (!chosen)
 		return -1;
-	dt_add_u32_prop(chosen, "ruyi,rva23u64-mode", boot_mode);
+	if (CONFIG(SOPHGO_SD_RECOVERY))
+		dt_add_u32_prop(chosen, "ruyi,sd-recovery", 1);
+	else
+		dt_add_u32_prop(chosen, "ruyi,rva23u64-mode", boot_mode);
 	return 0;
 }
 
 static void select_mode(void *unused)
 {
 	static struct device_tree_fixup fixup = { .fixup = mode_handoff };
-	boot_mode = read_mode();
+	boot_mode = CONFIG(SOPHGO_SD_RECOVERY) ? MODE_EMULATE : read_mode();
 	printk(BIOS_INFO, "SG2044 RVA23U64 mode %u\n", boot_mode);
 	list_insert_after(&fixup.list_node, &device_tree_fixups);
 }

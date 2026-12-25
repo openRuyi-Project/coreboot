@@ -16,6 +16,13 @@ static int fixup(struct device_tree_fixup *unused, struct device_tree *tree)
 	void *cbmem_base;
 	size_t cbmem_size;
 
+	if (CONFIG(SOPHGO_SD_RECOVERY)) {
+		node = dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
+		if (!node)
+			return -1;
+		dt_add_u32_prop(node, "ruyi,sd-recovery", 1);
+	}
+
 	/* Rebuild the memory nodes from the active channel map. */
 	list_for_each(node, tree->root->children, list_node) {
 		const char *type = dt_find_string_prop(node, "device_type");
