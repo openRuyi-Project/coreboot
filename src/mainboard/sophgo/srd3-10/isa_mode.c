@@ -17,7 +17,7 @@
 #define TABLE_OFFSET		0x80000U
 #define FLASH_BYTES		(64 * MiB)
 #define STORE_OFFSET		0xe00000U
-#define STORE_BYTES		(3 * 64 * KiB)
+#define STORE_BYTES		(576 * KiB)
 #define SCP_MAGIC		0x55aa55aa
 
 struct flash_partition {
@@ -41,20 +41,14 @@ static uint32_t variable_store(void)
 			break;
 		if (!p->size || p->offset >= FLASH_BYTES || p->size > FLASH_BYTES - p->offset)
 			return 0;
-		uint32_t skip;
-		if (!memcmp(p->name, "ruyi-vars", sizeof("ruyi-vars")))
-			skip = 0;
-		else if (!memcmp(p->name, "SG2044.fd", sizeof("SG2044.fd")))
-			skip = 8 * MiB;
-		else
+		if (memcmp(p->name, "ruyi-vars", sizeof("ruyi-vars")))
 			continue;
-		if (start || p->offset % (4 * KiB) || p->size < skip + STORE_BYTES)
+		if (start || p->offset != STORE_OFFSET || p->size != STORE_BYTES)
 			return 0;
 		index = i;
-		start = p->offset + skip;
+		start = p->offset;
 	}
-	if (start != STORE_OFFSET || i == 4 * KiB / sizeof(*table) ||
-	    (start < TABLE_OFFSET + 4 * KiB && start + STORE_BYTES > TABLE_OFFSET))
+	if (!start || i == 4 * KiB / sizeof(*table))
 		return 0;
 	for (unsigned int j = 0; j < i; j++) {
 		if (j != index && table[j].offset < start + STORE_BYTES &&
