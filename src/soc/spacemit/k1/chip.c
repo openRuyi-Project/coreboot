@@ -27,8 +27,9 @@ enum k1_boot_media k1_boot_media(void)
 
 int prog_locate_hook(struct prog *prog)
 {
-	if (prog_type(prog) == PROG_OPENSBI && settings->magic == K1_SETTINGS_MAGIC &&
-	    settings->mode > 0 && settings->mode <= K1_MODE_REPORT)
+	/* The SRAM loader also selects the mode for read-only SD recovery. */
+	if (prog_type(prog) == PROG_OPENSBI && settings->mode > 0 &&
+	    settings->mode <= K1_MODE_REPORT)
 		prog->name = CONFIG_CBFS_PREFIX "/opensbi-rva23";
 	return 0;
 }

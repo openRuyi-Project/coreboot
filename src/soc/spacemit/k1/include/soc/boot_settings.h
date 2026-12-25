@@ -10,6 +10,7 @@
 #define K1_SETTINGS_STRIDE 0x1000U
 #define K1_RECORD_MAGIC 0x313030544553314bULL /* K1SET001 */
 #define K1_DEFAULTS_MASK 7U
+#define K1_MODE_EMULATE 1U
 #define K1_MODE_REPORT 2U
 
 /* K1RUYI01 media numbers, also passed to the payload in /chosen. */

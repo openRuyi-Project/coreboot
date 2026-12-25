@@ -216,6 +216,7 @@ static void select_settings(enum k1_boot_media media)
 	const struct settings_record *b = (void *)(base + 2 * K1_SETTINGS_STRIDE);
 
 	boot->media = media;
+	boot->mode = K1_MODE_EMULATE;
 	if (media == K1_BOOT_SPI)
 		boot->magic = K1_SETTINGS_MAGIC;
 	if (media == K1_BOOT_SD || boot->magic != K1_SETTINGS_MAGIC) {
@@ -227,7 +228,6 @@ static void select_settings(enum k1_boot_media media)
 	if (valid(b) && (!valid(a) || (int32_t)(b->generation - a->generation) > 0))
 		a = b;
 	boot->defaults = UINT32_MAX;
-	boot->mode = 0;
 	if (valid(a)) {
 		boot->defaults = a->defaults;
 		boot->mode = a->mode;
