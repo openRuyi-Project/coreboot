@@ -18,6 +18,8 @@
 #define FLASH_BYTES		(64 * MiB)
 #define STORE_OFFSET		0xe00000U
 #define STORE_BYTES		(576 * KiB)
+#define MODE_EMULATE		1
+#define MODE_REPORT		2
 #define SCP_MAGIC		0x55aa55aa
 
 struct flash_partition {
@@ -28,7 +30,7 @@ struct flash_partition {
 };
 _Static_assert(sizeof(struct flash_partition) == 56, "FSBL partition entry size");
 
-static uint8_t boot_mode;
+static uint8_t boot_mode = MODE_EMULATE;
 
 static uint32_t variable_store(void)
 {
@@ -68,14 +70,14 @@ static uint8_t read_mode(void)
 	uint32_t saved = read32(SPIFMC_TRAN_CSR);
 	write32(SPIFMC_TRAN_CSR, SPIFMC_DMMR_READ);
 	write32(SPIFMC_DMMR, 1);
-	uint8_t mode = 0;
+	uint8_t mode = MODE_EMULATE;
 	uint32_t size = sizeof(mode), start = variable_store();
 	if (start) {
 		struct region_device volume;
 		if (rdev_chain_mem(&volume, (const void *)(SPI0_BASE + start), STORE_BYTES) ||
 		    efi_fv_get_option(&volume, &guid, "Rva23U64Mode", &mode, &size) != CB_SUCCESS ||
-		    size != sizeof(mode) || mode > 2)
-			mode = 0;
+		    size != sizeof(mode) || mode > MODE_REPORT)
+			mode = MODE_EMULATE;
 	}
 	write32(SPIFMC_DMMR, 0);
 	write32(SPIFMC_TRAN_CSR, saved);
@@ -86,7 +88,7 @@ static uint8_t read_mode(void)
 
 static int mode_handoff(struct device_tree_fixup *unused, struct device_tree *tree)
 {
-	if (boot_mode != 2)
+	if (boot_mode != MODE_REPORT)
 		return 0;
 	struct device_tree_node *chosen = dt_find_node_by_path(tree, "/chosen", NULL, NULL, 1);
 	if (!chosen)
